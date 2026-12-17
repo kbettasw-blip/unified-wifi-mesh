@@ -1350,8 +1350,15 @@ std::pair<uint8_t *, size_t> ec_ctrl_configurator_t::create_auth_request(std::st
     free(responder_keyhash);
 
     // Initiator Bootstrapping Key Hash: SHA-256(B_I)
-    if (conn_ctx->boot_data.initiator_boot_key != NULL){
-        // If != NULL, mutual authentication can be performed.
+    // The attribute is required in the Authentication Request (EasyConnect 6.3.2); an Enrollee such as
+    // wpa_supplicant drops a request without it. If no Initiator bootstrapping key was provisioned
+    // (no mutual authentication) generate one: an Enrollee that does not know B_I simply treats the
+    // exchange as non-mutual.
+    if (conn_ctx->boot_data.initiator_boot_key == NULL) {
+        conn_ctx->boot_data.initiator_boot_key = em_crypto_t::generate_ec_key(DPP_KEY_NID);
+        ASSERT_NOT_NULL_FREE2(conn_ctx->boot_data.initiator_boot_key, {}, frame, attribs, "%s:%d failed to generate initiator bootstrapping key\n", __func__, __LINE__);
+    }
+    {
         uint8_t* initiator_keyhash = ec_crypto::compute_key_hash(conn_ctx->boot_data.initiator_boot_key);
         ASSERT_NOT_NULL_FREE2(initiator_keyhash, {}, frame, attribs, "%s:%d failed to compute initiator bootstrapping key hash\n", __func__, __LINE__); 
     
