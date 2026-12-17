@@ -201,7 +201,9 @@ void em_ctrl_t::handle_start_dpp(em_bus_event_t *evt)
     em_cmd_t *pcmd[EM_MAX_CMD] = {NULL};
     int num;
 
+    em_printfout("handle_start_dpp entered");
     if (m_orch->is_cmd_type_in_progress(evt) == true) {
+        em_printfout("handle_start_dpp: previous cmd in progress");
         m_ctrl_cmd->send_result(em_cmd_out_status_prev_cmd_in_progress);
     } else if ((num = m_data_model.analyze_dpp_start(evt, pcmd)) <= 0) {
         m_ctrl_cmd->send_result(status_for_noncmd(num));

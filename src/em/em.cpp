@@ -140,6 +140,7 @@ void em_t::orch_execute(em_cmd_t *pcmd)
 
             uint8_t cce_ind_msg_buff[MAX_EM_BUFF_SZ] = {0};
             int msg_size = create_cce_ind_msg(cce_ind_msg_buff, true);
+            em_printfout("start_dpp: CCE indication msg size=%d, sending", msg_size);
             if (msg_size <= 0) {
                 em_printfout("Error: Failed to create DPP CCE Indication message (size=%d)", msg_size);
 
@@ -946,8 +947,8 @@ then we can say that adding the CCE IE to all of the backhaul BSSs (according to
             continue;
         }
 
-        if (bss_info->id.haul_type != em_haul_type_backhaul) {
-            printf("Skipping VAP %d as it is not a backhaul BSS\n", vap_index);
+        if (bss_info->id.haul_type != em_haul_type_fronthaul) {
+            printf("Skipping VAP %d as it is not a fronthaul BSS\n", vap_index);
             continue;
         }
 
@@ -2504,6 +2505,18 @@ em_bss_info_t* get_bss_info(dm_easy_mesh_t* dm, const em_haul_type_t haul_type) 
         if (!bss) continue;
         em_printfout("Checking BSS with SSID: '%s' and haul type %d", bss->m_bss_info.ssid, bss->m_bss_info.id.haul_type);
         if (strncmp(bss->m_bss_info.ssid, network_ssid_info->ssid, strlen(network_ssid_info->ssid)) == 0) {
+            if (haul_type == em_haul_type_backhaul) {
+                // The enrollee's bSTA connects to the proxy agent's 5 GHz backhaul AP (the one
+                // that advertises the CCE and relays the DPP frames). Prefer it over the first
+                // SSID match, which may be another band or a STA VAP.
+                if (bss->m_bss_info.vap_mode != em_vap_mode_ap) continue;
+                dm_radio_t *bss_radio = dm->get_radio(bss->m_bss_info.ruid.mac);
+                const bool is_5g = bss_radio && bss_radio->m_radio_info.band == em_freq_band_5;
+                if (!is_5g) {
+                    if (!bss_info) bss_info = &bss->m_bss_info; // fallback: first AP match
+                    continue;
+                }
+            }
             em_printfout("Found BSS with SSID: '%s'", bss->m_bss_info.ssid);
             bss_info = &bss->m_bss_info;
             break;
@@ -2694,6 +2707,7 @@ existing functionality of DPP as defined in this specification.
     em_printfout("Num AKMs: %u", bss_akms_vec.size());
 
     if (bss_akms_vec.size() == 0) {
+        em_printfout("WARNING: no AKMs stored for BSS '%s'; a WPA3 backhaul would be provisioned with the default below", bss_info->ssid);
         em_printfout("No AKMs found for BSS, adding default AKM:");
         if (band == em_freq_band_6) {
             em_printfout("6GHz band detected, adding default AKM: sae");

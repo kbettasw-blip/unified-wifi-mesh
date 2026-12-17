@@ -8817,6 +8817,8 @@ bus_error_t dm_easy_mesh_ctrl_t::provdpp_set_inner(char *event_name, raw_data_t 
             return bus_error_invalid_input;
         }
         snprintf(entry->dpp_uri, sizeof(entry->dpp_uri), "%s", uri);
+        em_printfout("ProvisionedDPP.%u: DPPURI set via bus (len %zu), saving and starting DPP", entry->instance, strlen(uri));
+        em_printfout("ProvisionedDPP.%u DPPURI set accepted, calling start_provisioned_dpp", entry->instance);
         dm_ctrl->save_provisioned_dpp();
         dm_ctrl->start_provisioned_dpp(entry);
         return bus_error_success;

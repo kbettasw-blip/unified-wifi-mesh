@@ -62,6 +62,7 @@ int em_provisioning_t::create_cce_ind_msg(uint8_t *buff, bool enable)
     uint8_t* tmp = em_msg_t::add_1905_header(buff, &len, multi_addr, get_al_interface_mac(), em_msg_type_dpp_cce_ind,
                         get_mgr()->get_next_msg_id());
 
+    em_printfout("create_cce_ind_msg enable=%d", enable);
     // One DPP CCE Indication tlv 17.2.82
     uint8_t cce_enable = (enable ? 1 : 0); 
     tmp = em_msg_t::add_tlv(tmp, &len, em_tlv_type_dpp_cce_indication, &cce_enable, sizeof(uint8_t));
@@ -118,6 +119,7 @@ int em_provisioning_t::send_prox_encap_dpp_msg(em_encap_dpp_t* encap_dpp_tlv, si
     {
         em_raw_hdr_t *hdr = reinterpret_cast<em_raw_hdr_t *>(buff);
         em_printfout("Sending Proxied Encap DPP msg from '" MACSTRFMT "' to '" MACSTRFMT "'", MAC2STR(hdr->src), MAC2STR(hdr->dst));
+        em_printfout("Sending Proxied Encap DPP to agent, len=%u", len);
     }
 
     em_printfout("Sending Proxied Encap DPP msg of length %d", len);
@@ -410,6 +412,7 @@ int em_provisioning_t::handle_1905_encap_eapol_msg(uint8_t *buff, unsigned int l
 
 int em_provisioning_t::handle_cce_ind_msg(uint8_t *buff, unsigned int len)
 {
+    em_printfout("CCE Indication message received, len=%u", len);
     em_tlv_t *tlv = reinterpret_cast<em_tlv_t *> (buff + sizeof(em_raw_hdr_t) + sizeof(em_cmdu_t));
     unsigned int tlvs_len = len - static_cast<unsigned int> (sizeof(em_raw_hdr_t) + sizeof(em_cmdu_t));
     
@@ -478,6 +481,7 @@ void em_provisioning_t::process_msg(uint8_t *data, unsigned int len)
 
 int em_provisioning_t::handle_dpp_chirp_notif(uint8_t *buff, unsigned int len, uint8_t src_al_mac[ETH_ALEN])
 {
+    em_printfout("Chirp Notification received from AL MAC " MACSTRFMT ", len=%u", MAC2STR(src_al_mac), len);
     em_tlv_t    *tlv = reinterpret_cast<em_tlv_t *> (buff + sizeof(em_raw_hdr_t) + sizeof(em_cmdu_t));
     unsigned int tlv_len = len - static_cast<unsigned int> (sizeof(em_raw_hdr_t) + sizeof(em_cmdu_t));
 
@@ -497,6 +501,7 @@ int em_provisioning_t::handle_dpp_chirp_notif(uint8_t *buff, unsigned int len, u
 
 int em_provisioning_t::handle_proxy_encap_dpp(uint8_t *buff, unsigned int len, uint8_t src_al_mac[ETH_ALEN])
 {
+    em_printfout("Proxied Encap DPP received from AL MAC " MACSTRFMT ", len=%u", MAC2STR(src_al_mac), len);
     em_tlv_t    *tlv;
     unsigned int tlv_len;
 
