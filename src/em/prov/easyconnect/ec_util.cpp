@@ -297,9 +297,10 @@ bool ec_util::parse_dpp_chirp_tlv(em_dpp_chirp_value_t* chirp_tlv, uint16_t chir
         return true;
     }
 
-    *hash_len = util::deref_net_uint16_to_host(data_ptr);
-    data_ptr += sizeof(uint16_t);
-    data_len -= static_cast<uint16_t>(sizeof(uint16_t));
+    // EasyMesh R6 Table 105: the Hash Length field is a single octet
+    *hash_len = *data_ptr;
+    data_ptr += sizeof(uint8_t);
+    data_len -= static_cast<uint16_t>(sizeof(uint8_t));
     if (*hash_len == 0) {
         *hash = NULL;
         fprintf(stderr, "%s:%d: Invalid chirp tlv, hash length is 0 when hash_valid flag is set\n", __func__, __LINE__);
@@ -334,7 +335,11 @@ std::pair<em_dpp_chirp_value_t*, uint16_t> ec_util::create_dpp_chirp_tlv(bool ma
 
     size_t full_tlv_size = sizeof(em_dpp_chirp_value_t);
     if (dest_mac != NULL) full_tlv_size += sizeof(mac_addr_t);
-    if (hash_validity) full_tlv_size += (sizeof(uint16_t) + hash_len);
+    if (hash_validity && hash_len > UINT8_MAX) {
+        fprintf(stderr, "Hash length %u does not fit the one octet Hash Length field\n", hash_len);
+        return {};
+    }
+    if (hash_validity) full_tlv_size += (sizeof(uint8_t) + hash_len);
     if (hash_validity && !hash) {
         fprintf(stderr, "Hash is NULL but hash_validity is true\n");
         return {};
@@ -354,8 +359,8 @@ std::pair<em_dpp_chirp_value_t*, uint16_t> ec_util::create_dpp_chirp_tlv(bool ma
         data_ptr += sizeof(mac_addr_t);
     }
     if (hash_validity) {
-        util::set_net_uint16_from_host(hash_len, data_ptr);
-        data_ptr += sizeof(uint16_t); 
+        *data_ptr = static_cast<uint8_t>(hash_len);
+        data_ptr += sizeof(uint8_t);
     }
     if (hash_len > 0 && hash_validity) {
         memcpy(data_ptr, hash, hash_len);

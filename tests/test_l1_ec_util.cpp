@@ -189,7 +189,7 @@ TEST(EcUtilTest, ParseDppChirpTlv_Positive)
     std::cout << "ParseDppChirpTlv_Positive" << std::endl;
     uint8_t mac[6]     = {0x0a,0x0b,0x0c,0x0d,0x0e,0x0f};
     uint8_t hash_in[3] = {0x11, 0x22, 0x33};
-    size_t buf_len = sizeof(em_dpp_chirp_value_t) + sizeof(mac) + sizeof(uint16_t) + sizeof(hash_in);
+    size_t buf_len = sizeof(em_dpp_chirp_value_t) + sizeof(mac) + sizeof(uint8_t) + sizeof(hash_in);
     uint8_t *buf = reinterpret_cast<uint8_t*>(calloc(buf_len, 1));
     EXPECT_NE(buf, nullptr);
     em_dpp_chirp_value_t *chirp = reinterpret_cast<em_dpp_chirp_value_t*>(buf);
@@ -198,8 +198,8 @@ TEST(EcUtilTest, ParseDppChirpTlv_Positive)
     uint8_t *p = chirp->data;
     memcpy(p, mac, sizeof(mac));
     p += sizeof(mac);
-    write_u16(static_cast<uint16_t>(sizeof(hash_in)), p);
-    p += sizeof(uint16_t);
+    *p = static_cast<uint8_t>(sizeof(hash_in));
+    p += sizeof(uint8_t);
     memcpy(p, hash_in, sizeof(hash_in));
     mac_addr_t parsed_mac = {};
     uint8_t *parsed_hash  = nullptr;
@@ -237,7 +237,7 @@ TEST(EcUtilTest, ParseDppChirpTlv_Negative)
 {
     std::cout << "ParseDppChirpTlv_Negative" << std::endl;
     uint8_t mac[6] = {0x0a,0x0b,0x0c,0x0d,0x0e,0x0f};
-    size_t bad_len = sizeof(em_dpp_chirp_value_t) + sizeof(mac) + sizeof(uint16_t);
+    size_t bad_len = sizeof(em_dpp_chirp_value_t) + sizeof(mac) + sizeof(uint8_t);
     uint8_t *bad_buf = reinterpret_cast<uint8_t*>(calloc(bad_len, 1));
     EXPECT_NE(bad_buf, nullptr);
     em_dpp_chirp_value_t *bad_chirp = reinterpret_cast<em_dpp_chirp_value_t*>(bad_buf);
@@ -246,7 +246,7 @@ TEST(EcUtilTest, ParseDppChirpTlv_Negative)
     uint8_t *bp = bad_chirp->data;
     memcpy(bp, mac, sizeof(mac));
     bp += sizeof(mac);
-    write_u16(0, bp);
+    *bp = 0;
     mac_addr_t dummy_mac = {0};
     uint8_t  *bad_hash = nullptr;
     uint16_t  bad_hash_len = 0;
