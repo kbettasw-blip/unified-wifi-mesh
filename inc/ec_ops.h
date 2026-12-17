@@ -165,6 +165,15 @@ using get_fbss_info_func = std::function<cJSON*(uint8_t*)>;
 using can_onboard_additional_aps_func = std::function<bool(void)>;
 
 /**
+ * @brief Used to determine if the Proxy Agent that onboards an Enrollee belongs to an EM+ network.
+ * In EM+ DPP onboarding the Configurator provides only the B.STA DPP Configuration Object: no 1905
+ * DPP connector and no fronthaul/backhaul BSSID.
+ * @param pa_al_mac The AL MAC address of the Proxy Agent (NULL when the Enrollee is onboarded over Ethernet).
+ * @return True for EM+ DPP onboarding, false otherwise.
+ */
+using is_emplus_agent_func = std::function<bool(uint8_t*)>;
+
+/**
  * @brief Callback configuration structure for EasyConnect (EC) logic
  * 
  * This struct aggregates a set of optional functional callbacks used by the EasyConnect manager
@@ -186,6 +195,7 @@ struct ec_ops_t {
     get_1905_info_func get_1905_info = nullptr;
     get_fbss_info_func get_fbss_info = nullptr;
     can_onboard_additional_aps_func can_onboard_additional_aps = nullptr;
+    is_emplus_agent_func is_emplus_agent = nullptr;
     send_1905_eapol_encap_func send_1905_eapol_encap = nullptr; 
     send_autoconf_search_func send_autoconf_search = nullptr;
     send_autoconf_search_resp_func send_autoconf_search_resp = nullptr;

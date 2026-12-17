@@ -2590,6 +2590,36 @@ cJSON *em_t::create_configurator_bsta_response_obj(uint8_t pa_al_mac[ETH_ALEN])
     scoped_cjson bss_config_obj (create_bss_dpp_response_obj(bss_info, true, false, dm, true)); 
     EM_ASSERT_NOT_NULL(bss_config_obj.get(), nullptr, "Could not create bSTA DPP Configuration Object");
 
+    // EM+ DPP onboarding: the B.STA Configuration Object shall not include any fronthaul/backhaul BSSID,
+    // and no DPP connector is used (the "dpp" AKM is removed, finalize_dpp_config_obj adds no connector)
+    if (pa_al_mac != NULL && dm->get_device_info()->is_emplus_agent) {
+        cJSON *cred = cJSON_GetObjectItem(bss_config_obj.get(), "cred");
+        cJSON *akm_item = (cred != NULL) ? cJSON_GetObjectItem(cred, "akm") : NULL;
+        if (cJSON_IsString(akm_item) && akm_item->valuestring != NULL) {
+            const std::string dpp_oui = util::akm_to_oui("dpp");
+            std::string kept;
+            std::string in(akm_item->valuestring);
+            size_t pos = 0;
+            while (pos <= in.size()) {
+                size_t end = in.find('+', pos);
+                if (end == std::string::npos) end = in.size();
+                std::string tok = in.substr(pos, end - pos);
+                if (!tok.empty() && strcasecmp(tok.c_str(), dpp_oui.c_str()) != 0) {
+                    if (!kept.empty()) kept += "+";
+                    kept += tok;
+                }
+                pos = end + 1;
+            }
+            if (!kept.empty()) {
+                cJSON_SetValuestring(akm_item, kept.c_str());
+            }
+        }
+        cJSON *discovery = cJSON_GetObjectItem(bss_config_obj.get(), "discovery");
+        if (discovery != NULL) {
+            cJSON_DeleteItemFromObject(discovery, "BSSID");
+        }
+    }
+
     return bss_config_obj.release(); // Ownership transferred to caller
 }
 
@@ -3347,6 +3377,14 @@ bool em_t::initialize_ec_manager(){
                                                 std::placeholders::_1);
         ops.get_backhaul_sta_info = std::bind(&em_t::create_configurator_bsta_response_obj, 
                                                 this, std::placeholders::_1);
+        ops.is_emplus_agent = [this](uint8_t *pa_al_mac) {
+            em_mgr_t *mgr = get_mgr();
+            if (mgr == NULL || pa_al_mac == NULL) {
+                return false;
+            }
+            dm_easy_mesh_t *dm = mgr->get_data_model(GLOBAL_NET_ID, pa_al_mac);
+            return (dm != NULL) && (dm->get_device_info()->is_emplus_agent != 0);
+        };
         ops.send_autoconf_search_resp =
             std::bind(&em_t::send_autoconf_search_resp_ext_chirp, this, std::placeholders::_1,
                       std::placeholders::_2, std::placeholders::_3, std::placeholders::_4, std::placeholders::_5);

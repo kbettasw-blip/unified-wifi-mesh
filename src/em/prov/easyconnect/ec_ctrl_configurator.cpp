@@ -1630,10 +1630,14 @@ std::pair<uint8_t *, size_t> ec_ctrl_configurator_t::create_recfg_auth_confirm(s
     return std::make_pair(reinterpret_cast<uint8_t*>(frame), EC_FRAME_BASE_SIZE + attribs_len);
 }
 
-cJSON *ec_ctrl_configurator_t::finalize_dpp_config_obj(cJSON *base, dpp_config_obj_type_e config_obj_type, ec_persistent_sec_ctx_t* sec_ctx, SSL_KEY* enrollee_net_access_key)
+cJSON *ec_ctrl_configurator_t::finalize_dpp_config_obj(cJSON *base, dpp_config_obj_type_e config_obj_type, ec_persistent_sec_ctx_t* sec_ctx, SSL_KEY* enrollee_net_access_key, bool add_connector)
 {
 
     EM_ASSERT_NOT_NULL(base, nullptr, "Based a nullptr base Configuration object");
+    if (!add_connector) {
+        // EM+ DPP onboarding: no DPP connector, C-sign key or privacy protection key is provided at all
+        return base;
+    }
     EM_ASSERT_NOT_NULL(sec_ctx, nullptr, "NULL Security Context");
     EM_ASSERT_NOT_NULL(enrollee_net_access_key, nullptr, "NULL Enrollee Net Access Key");
 
@@ -1751,22 +1755,31 @@ std::pair<uint8_t *, size_t> ec_ctrl_configurator_t::create_config_response_fram
     }
 
     // DPP_STATUS_OK case.
-    // 1905 Config Obj Always required
-    ASSERT_NOT_NULL(m_get_1905_info, {}, "%s:%d: Cannot generate 1905 Configuration Object, no callback!\n", __func__, __LINE__);
+    // EM+ DPP onboarding: only the B.STA DPP Configuration Object is provided. No 1905 DPP connector
+    // (the regular EasyMesh onboarding, without the 1905 security handshake, is initiated by the EM+ Agent).
+    const bool emplus_onboarding = !is_sta && m_is_emplus_agent != nullptr &&
+                                   m_is_emplus_agent(conn_ctx->is_eth ? NULL : pa_al_mac);
+    std::string ieee1905_config_obj_str;
+    if (emplus_onboarding) {
+        em_printfout("EM+ onboarding of Enrollee '%s': no IEEE1905 Configuration object", enrollee_mac.c_str());
+    } else {
+        // 1905 Config Obj Always required (not for EM+ onboarding)
+        ASSERT_NOT_NULL(m_get_1905_info, {}, "%s:%d: Cannot generate 1905 Configuration Object, no callback!\n", __func__, __LINE__);
 
-    cJSON *ieee1905_config_obj = m_get_1905_info();
-    if (ieee1905_config_obj == nullptr) {
-        em_printfout("Failed to create IEEE1905 Configuration object");
-        return {};
+        cJSON *ieee1905_config_obj = m_get_1905_info();
+        if (ieee1905_config_obj == nullptr) {
+            em_printfout("Failed to create IEEE1905 Configuration object");
+            return {};
+        }
+        ieee1905_config_obj = finalize_dpp_config_obj(ieee1905_config_obj, dpp_config_obj_ieee1905, &m_sec_ctx, conn_ctx->enrollee_net_access_key);
+        if (ieee1905_config_obj == nullptr) {
+            em_printfout("Failed to finalize IEEE1905 Configuration object");
+            return {};
+        }
+        ieee1905_config_obj_str = cjson_utils::stringify(ieee1905_config_obj);
+        cJSON_Delete(ieee1905_config_obj);
+        em_printfout("IEEE1905 Configuration object:\n%s", ieee1905_config_obj_str.c_str());
     }
-    ieee1905_config_obj = finalize_dpp_config_obj(ieee1905_config_obj, dpp_config_obj_ieee1905, &m_sec_ctx, conn_ctx->enrollee_net_access_key);
-    if (ieee1905_config_obj == nullptr) {
-        em_printfout("Failed to finalize IEEE1905 Configuration object");
-        return {};
-    }
-    std::string ieee1905_config_obj_str = cjson_utils::stringify(ieee1905_config_obj);
-    cJSON_Delete(ieee1905_config_obj);
-    em_printfout("IEEE1905 Configuration object:\n%s", ieee1905_config_obj_str.c_str());
 
     std::string bsta_config_obj_str, fbss_config_obj_str;
     // If not STA onboarding (i.e. onboarding an AP Enrollee), create backhaul STA configuration object
@@ -1777,7 +1790,7 @@ std::pair<uint8_t *, size_t> ec_ctrl_configurator_t::create_config_response_fram
             em_printfout("Failed to create bSTA Configuration object");
             return {};
         }
-        bsta_config_obj = finalize_dpp_config_obj(bsta_config_obj, dpp_config_obj_bsta, &m_sec_ctx, conn_ctx->enrollee_net_access_key);
+        bsta_config_obj = finalize_dpp_config_obj(bsta_config_obj, dpp_config_obj_bsta, &m_sec_ctx, conn_ctx->enrollee_net_access_key, !emplus_onboarding);
         if (bsta_config_obj == nullptr) {
             em_printfout("Failed to finalize bSTA Configuration object");
             return {};
@@ -1816,7 +1829,9 @@ std::pair<uint8_t *, size_t> ec_ctrl_configurator_t::create_config_response_fram
     attribs = ec_util::add_cfg_wrapped_data_attr(attribs, &attribs_len, true, e_ctx->ke, [&]() {
         size_t wrapped_len = 0;
         uint8_t *wrapped_attribs = ec_util::add_attrib(nullptr, &wrapped_len, ec_attrib_id_enrollee_nonce, conn_ctx->nonce_len, e_ctx->e_nonce);
-        wrapped_attribs = ec_util::add_attrib(wrapped_attribs, &wrapped_len, ec_attrib_id_dpp_config_obj, ieee1905_config_obj_str);
+        if (!emplus_onboarding) {
+            wrapped_attribs = ec_util::add_attrib(wrapped_attribs, &wrapped_len, ec_attrib_id_dpp_config_obj, ieee1905_config_obj_str);
+        }
         if (!is_sta) {
             wrapped_attribs = ec_util::add_attrib(wrapped_attribs, &wrapped_len, ec_attrib_id_dpp_config_obj, bsta_config_obj_str);
         } else {

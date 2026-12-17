@@ -199,7 +199,7 @@ public:
 	 *
 	 * @return cJSON* DPP Configuration object on success, nullptr otherwise.
 	 */
-	static cJSON *finalize_dpp_config_obj(cJSON *base, dpp_config_obj_type_e config_obj_type, ec_persistent_sec_ctx_t* sec_ctx, SSL_KEY* enrollee_net_access_key);
+	static cJSON *finalize_dpp_config_obj(cJSON *base, dpp_config_obj_type_e config_obj_type, ec_persistent_sec_ctx_t* sec_ctx, SSL_KEY* enrollee_net_access_key, bool add_connector = true);
 
 private:
     // Private member variables can be added here

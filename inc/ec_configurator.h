@@ -464,6 +464,8 @@ protected:
 
     can_onboard_additional_aps_func m_can_onboard_additional_aps;
 
+    is_emplus_agent_func m_is_emplus_agent;
+
 	send_autoconf_search_resp_func m_send_autoconf_resp_fn;
 
 	std::unique_ptr<ec_1905_encrypt_layer_t> m_1905_encrypt_layer;
