@@ -160,6 +160,19 @@ bool ec_ctrl_configurator_t::process_chirp_notification(em_dpp_chirp_value_t *ch
     free(resp_boot_key_chirp_hash);
 
 
+    // The same chirp is reported once per VAP/radio, so it reaches us several times in a row.
+    // Every Auth Request regenerates the protocol key and I-nonce in the ephemeral context, so
+    // answering each duplicate makes the context not match the Enrollee's Auth Response.
+    // Only start one exchange per Enrollee within the window.
+    auto now = std::chrono::steady_clock::now();
+    auto last = m_last_auth_req_time.find(mac_str);
+    if (last != m_last_auth_req_time.end() && now - last->second < std::chrono::seconds(AUTH_REQ_DEDUP_SECS)) {
+        em_printfout("Auth Request for '%s' already in flight, ignoring duplicate chirp", mac_str.c_str());
+        free(hash);
+        return true;
+    }
+    m_last_auth_req_time[mac_str] = now;
+
     auto [auth_frame, auth_frame_len] = create_auth_request(mac_str);
     if (auth_frame == NULL || auth_frame_len == 0) {
         em_printfout("Failed to create authentication request frame");

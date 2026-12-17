@@ -3,6 +3,8 @@
 
 #include "ec_configurator.h"
 #include <unordered_map>
+#include <chrono>
+#include <string>
 
 // forward decl
 struct cJSON;
@@ -201,6 +203,10 @@ public:
 
 private:
     // Private member variables can be added here
+
+    // Window in which duplicate chirps from the same Enrollee do not start a new Auth Request
+    static constexpr int AUTH_REQ_DEDUP_SECS = 10;
+    std::unordered_map<std::string, std::chrono::steady_clock::time_point> m_last_auth_req_time;
 
     const ec_dpp_capabilities_t m_dpp_caps = {{
         .enrollee = 0,
