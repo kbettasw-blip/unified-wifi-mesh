@@ -1398,10 +1398,10 @@ std::pair<uint8_t *, size_t> ec_ctrl_configurator_t::create_auth_request(std::st
 
     attribs = ec_util::add_attrib(attribs, &attribs_len, ec_attrib_id_init_proto_key, static_cast<uint16_t>(2*BN_num_bytes(conn_ctx->prime)), protocol_key_buff);
 
-    // Protocol Version
-    // if (m_cfgrtr_ver > 1) {
-    //     attribs = ec_util::add_attrib(attribs, &attribs_len, ec_attrib_id_proto_version, m_cfgrtr_ver);
-    // }
+    // Protocol Version (DPP R2, EasyConnect 6.3.2): the Configurator version. Without it the Enrollee treats this
+    // Configurator as R1 and never sends the DPP Configuration Result (EasyConnect 6.5.5) after it applied the
+    // Configuration Object.
+    attribs = ec_util::add_attrib(attribs, &attribs_len, ec_attrib_id_proto_version, static_cast<uint8_t>(DPP_VERSION));
 
     // Channel Attribute (optional): deliberately not sent. The Auth Request is relayed by the agent on the
     // interface the Chirp was heard on. With a Channel attribute the Enrollee moves to that channel (e.g. the
