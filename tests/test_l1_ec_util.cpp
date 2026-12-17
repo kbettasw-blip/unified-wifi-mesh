@@ -288,6 +288,44 @@ TEST(EcUtilTest, CreateEncapDppTlv_Positive) {
     std::cout << "Exiting CreateEncapDppTlv_Positive test" << std::endl;
 }
 /**
+ * @brief Verify that the Category octet is dropped from the Encapsulated Frame and restored on parse
+ *
+ * The Encapsulated Frame field of the 1905 Encap DPP TLV starts at the Action field. create_encap_dpp_tlv
+ * must drop the Category (0x04) of a full Public Action frame, DPP (Action 0x09) as well as GAS (0x0b),
+ * parse_encap_dpp_tlv must restore it. A frame that does not start with Category 0x04 is left alone.
+ */
+TEST(EcUtilTest, EncapDppTlvCategoryRoundTrip)
+{
+    uint8_t mac[6] = {0x02, 0xdd, 0x50, 0x50, 0x00, 0x01};
+    const uint8_t dpp[]  = {0x04, 0x09, 0x50, 0x6f, 0x9a, 0x1a, 0x01, 0x00, 0x02};
+    const uint8_t gas[]  = {0x04, 0x0b, 0x01, 0x00, 0x00};
+    const uint8_t bare[] = {0x11, 0x22, 0x33};
+    struct { const uint8_t *frame; size_t len; size_t tlv_frame_len; } cases[] = {
+        {dpp, sizeof(dpp), sizeof(dpp) - 1},
+        {gas, sizeof(gas), sizeof(gas) - 1},
+        {bare, sizeof(bare), sizeof(bare)},
+    };
+    for (auto &c : cases) {
+        auto created = ec_util::create_encap_dpp_tlv(false, mac, ec_frame_type_auth_req, const_cast<uint8_t *>(c.frame), c.len);
+        ASSERT_NE(created.first, nullptr);
+        // data: dest mac, frame type, 2 octet length, frame
+        const uint8_t *data = created.first->data;
+        EXPECT_EQ(data[sizeof(mac_addr_t) + 1], static_cast<uint8_t>(c.tlv_frame_len >> 8));
+        EXPECT_EQ(data[sizeof(mac_addr_t) + 2], static_cast<uint8_t>(c.tlv_frame_len & 0xff));
+        EXPECT_EQ(data[sizeof(mac_addr_t) + 3], c.tlv_frame_len == c.len ? c.frame[0] : c.frame[1]);
+
+        mac_addr_t parsed_mac = {0};
+        uint8_t frame_type = 0;
+        uint8_t *parsed = nullptr;
+        uint16_t parsed_len = 0;
+        ASSERT_TRUE(ec_util::parse_encap_dpp_tlv(created.first, created.second, &parsed_mac, &frame_type, &parsed, &parsed_len));
+        ASSERT_EQ(parsed_len, c.len);
+        EXPECT_EQ(memcmp(parsed, c.frame, c.len), 0);
+        free(parsed);
+        free(created.first);
+    }
+}
+/**
  * @brief Validate the parsing of a properly formatted encapsulated DPP TLV structure.
  *
  * This test validates that the ec_util::parse_encap_dpp_tlv API correctly parses a valid encapsulated DPP TLV input.

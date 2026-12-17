@@ -370,6 +370,14 @@ std::pair<em_dpp_chirp_value_t*, uint16_t> ec_util::create_dpp_chirp_tlv(bool ma
     return std::pair<em_dpp_chirp_value_t*, uint16_t>(chirp_tlv, static_cast<uint16_t>(full_tlv_size));
 }
 
+// 802.11 Public Action category, and the Action values used by DPP (0x09 Vendor Specific) and GAS (0x0a - 0x0d)
+static constexpr uint8_t EC_PUBLIC_ACTION_CATEGORY = 0x04;
+
+static bool encap_frame_starts_at_action(const uint8_t *frame, size_t frame_len)
+{
+    return frame != NULL && frame_len > 0 && frame[0] >= 0x09 && frame[0] <= 0x0d;
+}
+
 bool ec_util::parse_encap_dpp_tlv(em_encap_dpp_t *encap_tlv, uint16_t encap_tlv_len, mac_addr_t *dest_mac, uint8_t *frame_type, uint8_t **encap_frame, uint16_t *encap_frame_len)
 {
     if (encap_tlv == NULL || encap_tlv_len == 0) {
@@ -409,16 +417,36 @@ bool ec_util::parse_encap_dpp_tlv(em_encap_dpp_t *encap_tlv, uint16_t encap_tlv_
         return false;
     }
 
+    // The Encapsulated Frame starts at the Action field (no Category octet), see create_encap_dpp_tlv.
+    // Restore the Category so callers always get the full Public Action frame.
+    const bool add_category = encap_frame_starts_at_action(data_ptr, *encap_frame_len) && *encap_frame_len < UINT16_MAX;
+    const uint16_t out_len = static_cast<uint16_t>(*encap_frame_len + (add_category ? 1 : 0));
+
     // Copy frame
-    *encap_frame = reinterpret_cast<uint8_t*>(calloc(*encap_frame_len, 1));
+    *encap_frame = reinterpret_cast<uint8_t*>(calloc(out_len, 1));
     ASSERT_NOT_NULL(*encap_frame, false, "Failed to allocate memory\n");
-    memcpy(*encap_frame, data_ptr, *encap_frame_len);
+    if (add_category) {
+        (*encap_frame)[0] = EC_PUBLIC_ACTION_CATEGORY;
+        em_printfout("Encap DPP RX: Category octet restored, Encapsulated Frame starts at Action 0x%02x", data_ptr[0]);
+    }
+    memcpy(*encap_frame + (add_category ? 1 : 0), data_ptr, *encap_frame_len);
+    *encap_frame_len = out_len;
 
     return true;
 }
 
 std::pair<em_encap_dpp_t*, uint16_t> ec_util::create_encap_dpp_tlv(bool dpp_frame_indicator, mac_addr_t dest_mac, ec_frame_type_t frame_type, uint8_t *encap_frame, size_t encap_frame_len)
 {
+    // EasyMesh R6 5.4.3: the Encapsulated Frame field starts at the Action field of the 802.11 Public Action
+    // frame. The frames built by the controller are full frames (Category + Action ...), so drop the Category
+    // octet. Otherwise the agent hands "04 09 ..." to the radio, which prepends Category + Action again.
+    if (encap_frame != NULL && encap_frame_len > 1 && encap_frame[0] == EC_PUBLIC_ACTION_CATEGORY &&
+        encap_frame_starts_at_action(encap_frame + 1, encap_frame_len - 1)) {
+        encap_frame++;
+        encap_frame_len--;
+        em_printfout("Encap DPP TX: Category octet dropped, Encapsulated Frame starts at Action 0x%02x", encap_frame[0]);
+    }
+
     size_t data_size = sizeof(em_encap_dpp_t) + sizeof(uint8_t) + sizeof(uint16_t) + encap_frame_len;
     if (dest_mac != NULL) {
         data_size += sizeof(mac_addr_t);
