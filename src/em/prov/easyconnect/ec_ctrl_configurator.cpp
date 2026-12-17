@@ -582,6 +582,16 @@ bool ec_ctrl_configurator_t::handle_proxied_dpp_configuration_request(uint8_t *e
         conn_ctx->enrollee_net_access_key = nak;
     }
 
+    // Initial configuration: the Config Request carries no new protocol key. EasyConnect 6.3.1: the protocol key the
+    // Enrollee used in the Authentication exchange is its netAccessKey. The Configurator is the Initiator, so that is
+    // the Responder Protocol Key (P_R), stored when the Authentication Response was handled.
+    if (conn_ctx->enrollee_net_access_key == nullptr) {
+        EM_ASSERT_NOT_NULL_FREE(e_ctx->public_resp_proto_key, false, unwrapped_attrs, "No Responder Protocol Key stored, cannot derive the Enrollee netAccessKey!");
+        conn_ctx->enrollee_net_access_key = em_crypto_t::bundle_ec_key(conn_ctx->group, e_ctx->public_resp_proto_key);
+        EM_ASSERT_NOT_NULL_FREE(conn_ctx->enrollee_net_access_key, false, unwrapped_attrs, "Failed to bundle the Responder Protocol Key into the Enrollee netAccessKey!");
+        em_printfout("Initial Configuration: Enrollee netAccessKey taken from the Responder Protocol Key for '%s'", e_mac.c_str());
+    }
+
     auto dpp_config_request_obj_attr = ec_util::get_attrib(unwrapped_attrs, unwrapped_attrs_len, ec_attrib_id_dpp_config_req_obj);
     ASSERT_OPT_HAS_VALUE_FREE(dpp_config_request_obj_attr, false, unwrapped_attrs, "%s:%d: No DPP Configuration Request Object found in DPP Configuration Request frame!\n", __func__, __LINE__);
 
@@ -699,6 +709,8 @@ bool ec_ctrl_configurator_t::handle_proxied_dpp_configuration_request(uint8_t *e
         em_printfout("Failed to create Configuration Respone frame");
         return false;
     }
+
+    em_printfout("DPP Configuration Response frame built (%zu octets), sending it for Enrollee '%s'", static_cast<size_t>(config_response_frame_len), e_mac.c_str());
 
     auto [encap_response_frame, encap_response_frame_len] = ec_util::create_encap_dpp_tlv(true, src_mac, ec_frame_type_easymesh, config_response_frame, config_response_frame_len);
     ASSERT_NOT_NULL_FREE(encap_response_frame, {}, config_response_frame, "%s:%d: Failed to alloc DPP Configuration frame!\n", __func__, __LINE__);
