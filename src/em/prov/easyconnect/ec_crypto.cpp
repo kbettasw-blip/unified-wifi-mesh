@@ -574,7 +574,10 @@ bool ec_crypto::init_connection_ctx(ec_connection_context_t& c_ctx, const SSL_KE
             return false;
     }
 
-    c_ctx.nonce_len = static_cast<uint16_t>(c_ctx.digest_len*4);
+    // EasyConnect 6.3.2: the nonce is half the key length in bits, i.e. digest_len / 2 octets
+    // (16 for P-256, 24 for P-384, 32 for P-521), the same as hostap's curve->nonce_len
+    c_ctx.nonce_len = static_cast<uint16_t>(c_ctx.digest_len / 2);
+    em_printfout("DPP nonce length is half the key length: %u octets (digest_len %u)", c_ctx.nonce_len, c_ctx.digest_len);
 
     // Fetch prime
     if (EC_GROUP_get_curve(c_ctx.group, c_ctx.prime, NULL, NULL, c_ctx.bn_ctx) == 0) {
