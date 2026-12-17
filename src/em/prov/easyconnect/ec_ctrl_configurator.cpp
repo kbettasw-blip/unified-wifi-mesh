@@ -1403,14 +1403,11 @@ std::pair<uint8_t *, size_t> ec_ctrl_configurator_t::create_auth_request(std::st
     //     attribs = ec_util::add_attrib(attribs, &attribs_len, ec_attrib_id_proto_version, m_cfgrtr_ver);
     // }
 
-    // Channel Attribute (optional)
-    //TODO: REVISIT THIS
-    if (conn_ctx->boot_data.ec_freqs[0] != 0){
-        unsigned int base_freq = conn_ctx->boot_data.ec_freqs[0]; 
-        uint16_t chann_attr = SWAP_LITTLE_ENDIAN(ec_util::freq_to_channel_attr(base_freq));
-        attribs = ec_util::add_attrib(attribs, &attribs_len, ec_attrib_id_channel, sizeof(uint16_t), reinterpret_cast<uint8_t*>(&chann_attr));
-    }
-
+    // Channel Attribute (optional): deliberately not sent. The Auth Request is relayed by the agent on the
+    // interface the Chirp was heard on. With a Channel attribute the Enrollee moves to that channel (e.g. the
+    // 2.4 GHz channel of its URI) for the Auth Response, where the agent is not listening. Without it the
+    // Enrollee answers on the channel the request arrived on (EasyConnect 6.3.2).
+    em_printfout("Creating Auth Request for '%s' without Channel attribute, the Enrollee answers on the Chirp channel", enrollee_mac.c_str());
 
     // Wrapped Data (with Initiator Nonce and Initiator Capabilities)
     // EasyMesh 8.2.2 Table 36
