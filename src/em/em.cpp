@@ -2711,6 +2711,28 @@ existing functionality of DPP as defined in this specification.
 
     if (bss_akms_vec.size() == 0) {
         em_printfout("WARNING: no AKMs stored for BSS '%s'; a WPA3 backhaul would be provisioned with the default below", bss_info->ssid);
+        // The BSS carries no AKMs (they are not reported per BSS), but the network SSID profile of the haul type
+        // has the auth type that the AP's BSS is configured with: use it, so that a WPA3 (SAE only) backhaul AP
+        // is not provisioned with the "wpa2-psk" default below.
+        // Same mapping (and same default for an empty/unknown auth type: WPA3 Personal) as the WSC M2 of this
+        // profile, so that the bSTA config object matches what the BSS is configured with.
+        uint16_t profile_auth = static_cast<uint16_t>(get_Auth_type_hex(network_ssid_info->auth_type));
+        em_printfout("Network SSID profile haul_type=%d auth_type='%s' (flags=0x%04x)", haul_type,
+                     network_ssid_info->auth_type, profile_auth);
+        {
+            if (band == em_freq_band_6 && (profile_auth == EM_AUTH_WPA2PSK || profile_auth == EM_AUTH_WPA3_TRANSITION)) {
+                profile_auth = EM_AUTH_WPA3_PERSONAL;
+            }
+            const bool p_psk = (profile_auth & EM_AUTH_WPA2PSK) != 0;
+            const bool p_sae = (profile_auth & EM_AUTH_SAE_AKM8) != 0;
+            const bool p_dpp = (profile_auth & EM_AUTH_DPP_AKM) != 0;
+            if (p_psk) bss_akms_vec.push_back("psk");
+            if (p_sae) bss_akms_vec.push_back("sae");
+            if (p_dpp) bss_akms_vec.push_back("dpp");
+        }
+    }
+
+    if (bss_akms_vec.size() == 0) {
         em_printfout("No AKMs found for BSS, adding default AKM:");
         if (band == em_freq_band_6) {
             em_printfout("6GHz band detected, adding default AKM: sae");
