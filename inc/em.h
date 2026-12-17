@@ -1122,7 +1122,7 @@ public:
 	 */
 	cJSON *create_enrollee_bsta_list(uint8_t pa_al_mac[ETH_ALEN]);
     
-	cJSON *create_bss_dpp_response_obj(const em_bss_info_t *bss_info, bool is_sta_response, bool tear_down_bss, dm_easy_mesh_t *data_model = NULL);
+	cJSON *create_bss_dpp_response_obj(const em_bss_info_t *bss_info, bool is_sta_response, bool tear_down_bss, dm_easy_mesh_t *data_model = NULL, bool backhaul_sta = false);
 
 	// END: DPP Callbacks for BSS information
 

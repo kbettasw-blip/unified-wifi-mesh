@@ -2587,13 +2587,13 @@ cJSON *em_t::create_configurator_bsta_response_obj(uint8_t pa_al_mac[ETH_ALEN])
     EM_ASSERT_NOT_NULL(dm, nullptr, "Could not find data model to create bSTA DPP Configuration Object");
 
     // true for is_sta_response (doesn't change anything on the backhaul), false for tear_down_bss
-    scoped_cjson bss_config_obj (create_bss_dpp_response_obj(bss_info, true, false, dm)); 
+    scoped_cjson bss_config_obj (create_bss_dpp_response_obj(bss_info, true, false, dm, true)); 
     EM_ASSERT_NOT_NULL(bss_config_obj.get(), nullptr, "Could not create bSTA DPP Configuration Object");
 
     return bss_config_obj.release(); // Ownership transferred to caller
 }
 
-cJSON *em_t::create_bss_dpp_response_obj(const em_bss_info_t *bss_info, bool is_sta_response, bool tear_down_bss, dm_easy_mesh_t* data_model)
+cJSON *em_t::create_bss_dpp_response_obj(const em_bss_info_t *bss_info, bool is_sta_response, bool tear_down_bss, dm_easy_mesh_t* data_model, bool backhaul_sta)
 {
     dm_easy_mesh_t *dm = data_model;
     if (dm == nullptr) {
@@ -2606,7 +2606,8 @@ cJSON *em_t::create_bss_dpp_response_obj(const em_bss_info_t *bss_info, bool is_
     scoped_cjson bss_configuration_object(cJSON_CreateObject());
     ASSERT_NOT_NULL(bss_configuration_object, nullptr, "%s:%d: Could not create fBSS Configuration Object\n", __func__, __LINE__);
 
-    em_haul_type_t haul_type = bss_info->id.haul_type;
+    // The bSTA object is for the backhaul AP, whatever haul type the agent reported for that BSS (the agent reports 0 = fronthaul for every BSS)
+    em_haul_type_t haul_type = backhaul_sta ? em_haul_type_backhaul : bss_info->id.haul_type;
 
     bool is_backhaul = (haul_type == em_haul_type_backhaul);
 
