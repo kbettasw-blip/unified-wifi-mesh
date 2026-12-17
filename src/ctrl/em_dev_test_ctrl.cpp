@@ -77,19 +77,28 @@ void em_dev_test_t::encode(em_subdoc_info_t *subdoc, hash_map_t *m_em_map, bool 
 
 				switch (dev_test_info.haul_type) {
 					case em_haul_type_fronthaul:
-						strncpy(haul_type_str, "[Fronthaul]", strlen("[Fronthaul]") + 1);
+						strlcpy(haul_type_str, "[Fronthaul]", sizeof(haul_type_str));
 						break;
 					case em_haul_type_backhaul:
-						strncpy(haul_type_str, "[Backhaul]", strlen("[Backhaul]") + 1);
+						strlcpy(haul_type_str, "[Backhaul]", sizeof(haul_type_str));
 						break;
 					case em_haul_type_iot:
-						strncpy(haul_type_str, "[IoT]", strlen("[IoT]") + 1);
+						strlcpy(haul_type_str, "[IoT]", sizeof(haul_type_str));
 						break;
 					case em_haul_type_configurator:
-						strncpy(haul_type_str, "[Configurator]", strlen("[Configurator]") + 1);
+						strlcpy(haul_type_str, "[Configurator]", sizeof(haul_type_str));
 						break;
 					case em_haul_type_hotspot:
-						strncpy(haul_type_str, "[Hotspot]", strlen("[Hotspot]") + 1);
+						strlcpy(haul_type_str, "[Hotspot]", sizeof(haul_type_str));
+						break;
+					case em_haul_type_additional_fronthaul_1:
+						strlcpy(haul_type_str, "[AdditionalFronthaul1]", sizeof(haul_type_str));
+						break;
+					case em_haul_type_additional_fronthaul_2:
+						strlcpy(haul_type_str, "[AdditionalFronthaul2]", sizeof(haul_type_str));
+						break;
+					case em_haul_type_additional_fronthaul_3:
+						strlcpy(haul_type_str, "[AdditionalFronthaul3]", sizeof(haul_type_str));
 						break;
 					default:
 					   break;

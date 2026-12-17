@@ -54,7 +54,14 @@ AM_PROG_LIBTOOL(libtool)
 # Checks for header files.
 AC_CHECK_HEADERS([stdlib.h string.h unistd.h sqlite3.h])
 AC_CHECK_LIB([sqlite3], [sqlite3_open], [], [AC_MSG_ERROR([SQLite3 library is required])])
- 
+
+# strlcpy()/strlcat() were only added to glibc in 2.38 (Aug 2023); some vendor
+# toolchains backport them into older glibc releases, so the glibc version
+# number alone can't be trusted. Probe the actual configured target
+# sysroot/compiler, mirroring the check_symbol_exists() approach used for the
+# same problem in qmesh_agent's beerocks_backport.h.
+AC_CHECK_DECLS([strlcpy, strlcat], [], [], [[#include <string.h>]]) 
+
 # Checks for typedefs, structures, and compiler characteristics.
 AC_HEADER_STDBOOL
 AC_C_INLINE
@@ -67,7 +74,6 @@ AC_CONFIG_FILES(
     src/network_optimiser/Makefile
     src/al-sap/Makefile
     src/ctrl/Makefile
-    src/agent/Makefile
     src/Makefile
     Makefile
 )

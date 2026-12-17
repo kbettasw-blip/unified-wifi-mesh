@@ -39,7 +39,6 @@
 #include <openssl/rand.h>
 #include <set>
 #include "em_metrics.h"
-#include "em_eth.h"
 #include "em_msg.h"
 #include "dm_easy_mesh.h"
 #include "em_cmd.h"
@@ -49,8 +48,6 @@
 #include "em_cmd_exec.h"
 #include "dm_easy_mesh_agent.h"
 #include "em_cmd_unassoc_sta_query.h"
-#include <algorithm>
-#include <string>
 #include <vector>
 
 int em_metrics_t::handle_assoc_sta_link_metrics_tlv(unsigned char *buff,
@@ -539,6 +536,7 @@ int em_metrics_t::handle_unassoc_sta_link_metrics_tlv(unsigned char *buff, unsig
 
 int em_metrics_t::handle_unassoc_sta_link_metrics_rsp(unsigned char *buff, unsigned int len)
 {
+    dm_easy_mesh_t *dm = get_data_model();
     em_tlv_t *tlv;
     unsigned int tmp_len = 0;
     unsigned int tlv_len = 0;
@@ -584,6 +582,8 @@ int em_metrics_t::handle_unassoc_sta_link_metrics_rsp(unsigned char *buff, unsig
     }
 
     m_unassoc_in_progress = false;
+    em_printfout("Unassoc STA Link Metrics Response handled entries=%u",
+        dm->m_num_unassoc_sta_metrics);
 
     // The command is complete, the orchestrator waits for configured to finish it.
     // A late response is stored but must not end another command.
@@ -843,9 +843,39 @@ int em_metrics_t::handle_ap_metrics_tlv(unsigned char *buff, unsigned int tlv_le
     } else {
         dm_easy_mesh_t::macbytes_to_string(ap_metrics->bssid, bss_str);
         em_printfout("Error: BSS not found: %s", bss_str);
+        refresh_topology_for_unknown_bss();
     }
 
     return 0;
+}
+
+// The agent reports a BSS the controller does not know (e.g. a BH VAP that came up after the
+// last Topology Response and whose Topology Notification-triggered topo_sync was dropped while
+// the radio was busy). Ask for a topology refresh, at most once per 20 s.
+void em_metrics_t::refresh_topology_for_unknown_bss()
+{
+    static time_t last_req = 0;
+    time_t now = time(NULL);
+    const size_t hdr = sizeof(em_raw_hdr_t) + sizeof(em_cmdu_t);
+    unsigned char evbuf[sizeof(em_raw_hdr_t) + sizeof(em_cmdu_t) + sizeof(em_tlv_t) + sizeof(mac_address_t) + sizeof(em_tlv_t)];
+    em_tlv_t *tlv;
+
+    if ((get_mgr() == NULL) || (get_mgr()->get_service_type() != em_service_type_ctrl) ||
+            ((last_req != 0) && ((now - last_req) < 20))) {
+        return;
+    }
+    last_req = now;
+
+    // analyze_topo_sync_event() picks the agent from the AL MAC TLV of the event
+    memset(evbuf, 0, sizeof(evbuf));
+    tlv = reinterpret_cast<em_tlv_t *>(evbuf + hdr);
+    tlv->type = em_tlv_type_al_mac_address;
+    tlv->len = htons(sizeof(mac_address_t));
+    memcpy(tlv->value, get_data_model()->get_agent_al_interface_mac(), sizeof(mac_address_t));
+    tlv = reinterpret_cast<em_tlv_t *>(evbuf + hdr + sizeof(em_tlv_t) + sizeof(mac_address_t));
+    tlv->type = em_tlv_type_eom;
+    em_printfout("AP metrics for an unknown BSS, requesting a topology refresh (topo_sync)");
+    get_mgr()->io_process(em_bus_event_type_topo_sync, evbuf, static_cast<unsigned int>(sizeof(evbuf)));
 }
 
 int em_metrics_t::handle_ap_ext_metrics_tlv(unsigned char *buff, unsigned int tlv_len)
@@ -1133,11 +1163,6 @@ int em_metrics_t::handle_ap_metrics_response(unsigned char *buff, unsigned int l
                         len -= sizeof(airties_vendor_oui) + sizeof(tlv_id);
                         if (handle_device_metrics_vendor_tlv(vendor_tlv->data + sizeof(tlv_id), len) != 0) {
                             em_printfout("device_metrics_vendor_tlv failed, skipping TLV");
-                        }
-                    } else if (tlv_id == em_tlv_type_eth_stats) {
-                        len -= sizeof(airties_vendor_oui) + sizeof(tlv_id);
-                        if (handle_eth_stats_vendor_tlv(vendor_tlv->data + sizeof(tlv_id), static_cast<unsigned int> (len)) != 0) {
-                            em_printfout("eth_stats_vendor_tlv failed, skipping TLV");
                         }
                     } else {
                         em_printfout("unknown Airties vendor tlv_id 0x%04x, skipping TLV", tlv_id);
@@ -1611,15 +1636,6 @@ int em_metrics_t::send_ap_metrics_response(em_cmd_t *cmd)
         msg.commit_tlv(em_tlv_type_vendor_specific, vendor_sz);
     }
 
-    //Ethernet Stats vendor TLV (Airties): omitted when the device has no Ethernet ports
-    /* Keep room for this TLV's header and the EOM TLV, an overflow would fail the whole frame */
-    unsigned int eth_used = msg.get_len() + static_cast<unsigned int> (2 * sizeof(em_tlv_t));
-    size_t eth_room = (eth_used < EM_MAX_MSG_SZ) ? (EM_MAX_MSG_SZ - eth_used) : 0;
-    short eth_sz = create_vendor_eth_stats_tlv(msg.tlv_value(), eth_room);
-    if (eth_sz > 0) {
-        msg.commit_tlv(em_tlv_type_vendor_specific, eth_sz);
-    }
-
     if (msg.add_eom() == false) {
         em_printfout("AP Metrics Response build failed for agent:%s",
             util::mac_to_string(dm->get_agent_al_interface_mac()).c_str());
@@ -1892,7 +1908,7 @@ short em_metrics_t::create_beacon_metrics_query_tlv(unsigned char *buff, mac_add
     len += beacon_metrics->ssid_len;
 
     if (req_params != NULL && req_params->channel_num == 255 && req_params->num_ap_channel_rprt > 0) {
-        // Forward the caller-supplied AP Channel Report list as-is
+        // Forward AP Channel Reports only for wildcard channel queries.
         uint8_t num_rprts = req_params->num_ap_channel_rprt;
         *(buff + len) = num_rprts;
         len += sizeof(uint8_t);
@@ -1910,32 +1926,26 @@ short em_metrics_t::create_beacon_metrics_query_tlv(unsigned char *buff, mac_add
                 len += sizeof(uint8_t);
             }
         }
+    } else if (req_params != NULL) {
+        // No AP Channel Report list was supplied or permitted for this query.
+        *(buff + len) = 0;
+        len += sizeof(uint8_t);
     } else {
-        // Single AP Channel Report with only the current operating channel
-        uint8_t num_rprts = 1;
-        *(buff + len) = num_rprts;
-        len += sizeof(uint8_t);
-
-        // AP Channel Report: length = 2 (1 byte op_class + 1 byte channel)
-        uint8_t rprt_len = 2;
-        *(buff + len) = rprt_len;
-        len += sizeof(uint8_t);
-
-        *(buff + len) = final_op_class;
-        len += sizeof(uint8_t);
-
-        *(buff + len) = final_channel;
+        // Do not synthesize an AP Channel Report for a controller-derived
+        // query. Explicit wildcard requests are handled in the branch above.
+        *(buff + len) = 0;
         len += sizeof(uint8_t);
     }
 
-    if (req_params != NULL && final_rprt_detail == 1 && req_params->element_list.num_element_id > 0) {
-        // Forward the caller-supplied ElementIDList (only meaningful when ReportingDetail == 1)
-        *(buff + len) = req_params->element_list.num_element_id;
+    // R6 section 17.2.27 always carries Num_Ids; it is zero unless
+    // Reporting Detail is 1.
+    uint8_t num_element_id = (final_rprt_detail == 1 && req_params != NULL) ?
+        req_params->element_list.num_element_id : 0;
+    *(buff + len) = num_element_id;
+    len += sizeof(uint8_t);
+    for (unsigned int e = 0; e < num_element_id; e++) {
+        *(buff + len) = req_params->element_list.element_list[e];
         len += sizeof(uint8_t);
-        for (unsigned int e = 0; e < req_params->element_list.num_element_id; e++) {
-            *(buff + len) = req_params->element_list.element_list[e];
-            len += sizeof(uint8_t);
-        }
     }
 
     // Print the filled data
@@ -2075,152 +2085,6 @@ short em_metrics_t::create_ap_ext_metrics_tlv(unsigned char *buff, dm_bss_t &dm_
     len = static_cast<size_t> (sizeof(em_ap_ext_metric_t));
 
     return static_cast<short> (len);
-}
-
-static void eth_put_be48(unsigned char *p, uint64_t v)
-{
-    for (int i = EM_ETH_STATS_COUNTER_SZ - 1; i >= 0; i--) {
-        p[i] = static_cast<unsigned char> (v & 0xff);
-        v >>= 8;
-    }
-}
-
-static unsigned int eth_count_set_bits(uint16_t mask)
-{
-    unsigned int n = 0;
-    for (; mask != 0; mask >>= 1) {
-        n += mask & 1;
-    }
-    return n;
-}
-
-static uint64_t eth_get_be48(const unsigned char *p)
-{
-    uint64_t v = 0;
-    for (int i = 0; i < EM_ETH_STATS_COUNTER_SZ; i++) {
-        v = (v << 8) | p[i];
-    }
-    return v;
-}
-
-short em_metrics_t::create_vendor_eth_stats_tlv(unsigned char *buff, size_t max_len)
-{
-    const size_t fixed_len = EM_VENDOR_OUI_SIZE + sizeof(uint16_t) + sizeof(em_eth_stats_hdr_t);
-    /* port id + 6 mandatory counters + McastPacketsReceived */
-    const size_t port_len = 1 + 7 * EM_ETH_STATS_COUNTER_SZ;
-    em_vendor_specific_t *vendor = reinterpret_cast<em_vendor_specific_t *> (buff);
-    std::vector<em_eth_stats_t> ports;
-
-    for (const auto &port : em_eth_get_ports()) {
-        em_eth_stats_t st;
-        memset(&st, 0, sizeof(st));
-        if (!em_eth_get_stats(port.first, st)) {
-            em_printfout("Failed to get net dev stats for %s", port.first.c_str());
-            continue;
-        }
-        st.port_id = port.second;
-        ports.push_back(st);
-    }
-
-    if (ports.size() > EM_MAX_ETH_PORTS) {
-        ports.resize(EM_MAX_ETH_PORTS);
-    }
-    while (!ports.empty() && (fixed_len + ports.size() * port_len) > max_len) {
-        ports.pop_back();
-    }
-    if (ports.empty()) {
-        return 0;
-    }
-
-    memcpy(vendor->vendor_oui, airties_vendor_oui, EM_VENDOR_OUI_SIZE);
-    uint16_t tlv_id = htons(static_cast<uint16_t> (em_tlv_type_eth_stats));
-    memcpy(vendor->data, &tlv_id, sizeof(tlv_id));
-
-    em_eth_stats_hdr_t *hdr = reinterpret_cast<em_eth_stats_hdr_t *> (vendor->data + sizeof(tlv_id));
-    hdr->supported_stats = htons(EM_ETH_STATS_MCAST_PKTS_RX_PRESENT);
-    hdr->num_ports = static_cast<uint8_t> (ports.size());
-
-    unsigned char *ptr = reinterpret_cast<unsigned char *> (hdr) + sizeof(*hdr);
-    for (const auto &st : ports) {
-        *ptr++ = st.port_id;
-        const uint64_t counters[] = {st.bytes_sent, st.bytes_recv, st.packets_sent, st.packets_recv,
-            st.tx_errors, st.rx_errors, st.mcast_packets_recv};
-        for (uint64_t c : counters) {
-            eth_put_be48(ptr, c);
-            ptr += EM_ETH_STATS_COUNTER_SZ;
-        }
-    }
-
-    return static_cast<short> (fixed_len + ports.size() * port_len);
-}
-
-int em_metrics_t::handle_eth_stats_vendor_tlv(unsigned char *buf, unsigned int len)
-{
-    if (len < sizeof(em_eth_stats_hdr_t)) {
-        em_printfout("Invalid Ethernet Stats TLV");
-        return -1;
-    }
-
-    uint16_t supported;
-    memcpy(&supported, buf, sizeof(supported));
-    supported = ntohs(supported);
-    unsigned int num_ports = buf[sizeof(supported)];
-    unsigned char *ptr = buf + sizeof(em_eth_stats_hdr_t);
-    len -= static_cast<unsigned int> (sizeof(em_eth_stats_hdr_t));
-
-    /* Six counters are mandatory, one more per set bit; bits 7:0 are future extensions to skip */
-    unsigned int num_optional = eth_count_set_bits(supported);
-    unsigned int num_counters = 6 + num_optional;
-    size_t port_len = 1 + static_cast<size_t> (num_counters) * EM_ETH_STATS_COUNTER_SZ;
-
-    if (num_ports == 0 || len < static_cast<size_t> (num_ports) * port_len) {
-        em_printfout("Invalid Ethernet Stats TLV: ports=%u len=%u", num_ports, len);
-        return -1;
-    }
-
-    dm_easy_mesh_t *dm = get_data_model();
-    em_device_info_t *di = (dm == NULL) ? NULL : dm->get_device_info();
-    if (di == NULL) {
-        return -1;
-    }
-
-    /* The TLV lists every port: rebuild the whole stats table from it */
-    em_eth_stats_t stats[EM_MAX_ETH_PORTS];
-    unsigned int num = 0;
-
-    memset(stats, 0, sizeof(stats));
-    for (unsigned int i = 0; i < num_ports; i++, ptr += port_len) {
-        const unsigned char *c = ptr + 1;
-
-        if (num >= EM_MAX_ETH_PORTS) {
-            em_printfout("Too many Ethernet ports, dropping port %u", ptr[0]);
-            continue;
-        }
-        em_eth_stats_t *st = &stats[num++];
-        st->port_id = ptr[0];
-
-        /* The TLV carries KiB; the controller exposes byte counters in bytes to upper layers */
-        st->bytes_sent = eth_get_be48(c + 0 * EM_ETH_STATS_COUNTER_SZ) * 1024;
-        st->bytes_recv = eth_get_be48(c + 1 * EM_ETH_STATS_COUNTER_SZ) * 1024;
-        st->packets_sent = eth_get_be48(c + 2 * EM_ETH_STATS_COUNTER_SZ);
-        st->packets_recv = eth_get_be48(c + 3 * EM_ETH_STATS_COUNTER_SZ);
-        st->tx_errors = eth_get_be48(c + 4 * EM_ETH_STATS_COUNTER_SZ);
-        st->rx_errors = eth_get_be48(c + 5 * EM_ETH_STATS_COUNTER_SZ);
-
-        /* Optional counters follow in bit order 15..8; locate McastPacketsReceived (bit 8) */
-        if (supported & EM_ETH_STATS_MCAST_PKTS_RX_PRESENT) {
-            unsigned int idx = 6 + eth_count_set_bits(static_cast<uint16_t> (supported & 0xfe00));
-            st->mcast_packets_recv = eth_get_be48(c + idx * EM_ETH_STATS_COUNTER_SZ);
-        }
-    }
-
-    {
-        std::lock_guard<std::mutex> lock(em_eth_data_mutex());
-        di->num_eth_stats = static_cast<uint8_t> (num);
-        memcpy(di->eth_stats, stats, sizeof(stats));
-    }
-
-    return 0;
 }
 
 short em_metrics_t::create_radio_metrics_tlv(unsigned char *buff, int index, em_cmd_ap_metrics_rprt_params_t *params)

@@ -41,6 +41,7 @@
 #include "dm_assoc_sta_mld.h"
 #include "dm_tid_to_link.h"
 #include "webconfig_external_proto.h"
+#include "strlcpy_compat.h"
 
 #define GLOBAL_NET_ID "OneWifiMesh"
 
@@ -55,10 +56,12 @@ class dm_easy_mesh_t {
     bool m_is_ctlr = false;
     // Guards station maps and associated-STA-MLD rows shared between manager and radio threads.
     std::mutex m_sta_map_mutex;
-    // Decoded webconfig data (radios); owned by this object, freed in deinit()
-    webconfig_subdoc_data_t *m_wifi_data;
+    // Guards m_network_ssid/m_num_net_ssids against a controller-thread replacement while a radio
+    // thread copies credentials out for an M2/M8/DPP object.
+    std::mutex m_net_ssid_mutex;
 
 public:
+    webconfig_subdoc_data_t *m_wifi_data;
 	unsigned int m_num_preferences;
 	em_interface_preference_t	m_preference[EM_MAX_PLATFORMS];
 	unsigned int	m_num_interfaces;
@@ -99,8 +102,12 @@ public:
 
     unsigned int m_num_unassoc_sta_metrics;
     em_unassoc_sta_metric_entry_t  m_unassoc_sta_metrics[EM_MAX_UNASSOC_STA];
+    /* MLO policy of this device per haul type; the controller keeps all devices in step (global policy) */
     em_mlo_policy_t m_mlo_policy[EM_MLO_POLICY_HAUL_COUNT];
+	unsigned int dialog_token;
 
+	em_sta_timer_t  **m_sta_timers;
+	unsigned int      m_sta_timer_count;
 public:
 
 	bool get_topo_state() { return m_topo_changed; }
@@ -111,6 +118,7 @@ public:
 	unsigned int get_ssid_mismatch_check_time() const { return ssid_mismatch_check_time; }
 	void set_last_topo_query_sent_time(unsigned int time) { last_topo_query_sent_time = time; }
 	unsigned int get_last_topo_query_sent_time() const { return last_topo_query_sent_time; }
+	bool is_sta_timer_pending() const { return m_sta_timer_count > 0;}
         static em_e4_table_t m_e4_table[];
         static const size_t m_e4_table_size;
 
@@ -228,6 +236,17 @@ public:
 	 */
 	em_op_class_info_t* get_opclass_info_for_bss(mac_address_t bssid, unsigned int* op_class = NULL);
 	
+	/**!
+	 * @brief Retrieves the PHY type for a given BSS.
+	 *
+	 * This function retrieves the PHY type for a given BSS based on the radio capabilities.
+	 *
+	 * @param[in] target_bssid The MAC address of the BSS for which the PHY type is requested.
+	 *
+	 * @returns The PHY type for the given BSS.
+	 */
+	unsigned char get_phy_type_for_bss(mac_address_t target_bssid);
+
 	/**!
 	 * @brief Retrieves the BSS information associated with a given MAC address.
 	 *
@@ -1199,6 +1218,14 @@ public:
 	 */
 	em_network_ssid_info_t *get_network_ssid_info_by_haul_type(em_haul_type_t haul_type);
 
+	// Copies the network SSID of haul_type under the network SSID lock; false if there is none.
+	// For radio-thread readers (M2, M8, DPP objects): the copy cannot change while they use it.
+	bool copy_network_ssid_info_by_haul_type(em_haul_type_t haul_type, em_network_ssid_info_t &info);
+
+	// Replaces the network SSIDs (at most EM_MAX_NET_SSIDS) and their count as one update under the
+	// network SSID lock, so a radio-thread reader never sees a half-written SSID or passphrase.
+	void replace_network_ssids(dm_network_ssid_t *const ssids[], unsigned int num);
+
 	bool get_haul_type_from_ssid(const ssid_t ssid, em_haul_type_t *haul_type);
 
 
@@ -1251,7 +1278,7 @@ public:
 	 *
 	 * @returns The number of operational classes.
 	 */
-	unsigned int get_num_op_class() { return (m_num_opclass > EM_MAX_OPCLASS) ? EM_MAX_OPCLASS : m_num_opclass; }
+	unsigned int get_num_op_class() { return m_num_opclass; }
     
 	/**!
 	 * @brief Retrieves the number of operational classes.
@@ -1367,6 +1394,36 @@ public:
 	 * @returns A pointer to the em_bss_info_t structure, NULL if no bSTA BSS is found.
 	 */
 	em_bss_info_t* get_associated_bsta_bss_info();
+
+	/**!
+	 * @brief Agent side: readies a pending bSTA reconnect after a backhaul reconfig by putting the
+	 * M8 credentials on the bSTA rows. The request stays pending until
+	 * bsta_reconnect_push_result(true), so a failed push is retried.
+	 *
+	 * @returns true if the caller must push the MESH STA CONFIG subdoc.
+	 */
+	bool prepare_bsta_reconnect();
+
+	/**!
+	 * @brief Agent side: records the outcome of the MESH STA CONFIG push readied by
+	 * prepare_bsta_reconnect(). Success ends the request and, when the agent re-onboards over its
+	 * bSTA, opens the "dml" -> dev_init window; a failure schedules a retry.
+	 *
+	 * @param[in] pushed true if the subdoc reached OneWifi.
+	 */
+	void bsta_reconnect_push_result(bool pushed);
+
+	/**!
+	 * @brief Agent side: true when a failed bSTA reconnect push is due for its retry (none while a
+	 * cfg_renew still runs: its end pushes).
+	 */
+	bool bsta_reconnect_retry_due();
+
+	/**!
+	 * @brief Agent side: a bSTA reconnect held back while an M2's AP configuration was still not
+	 * applied (no push tried yet) becomes due now, for the 1 s tick to push.
+	 */
+	void bsta_reconnect_due_now();
 
 
 	/**!
@@ -1584,6 +1641,22 @@ public:
 	const em_mlo_policy_t *get_mlo_policy(em_haul_type_t haul) const;
 
 	/**!
+	 * @brief Sets the default MLO policy (only fronthaul enabled).
+	 */
+	void set_default_mlo_policy();
+
+	/**!
+	 * @brief Sets the MLO policy of a haul type (fronthaul or backhaul).
+	 *
+	 * @param[in] haul Haul type.
+	 * @param[in] use_mld_tlv Whether an AP MLD entry is built/sent for this haul type.
+	 * @param[in] band_bitmap Bands (EM_RF_24GHZ | EM_RF_50GHZ | EM_RF_6GHZ) that become MLD links.
+	 *
+	 * @return true if the policy was applied, false for an invalid haul type.
+	 */
+	bool set_mlo_policy(em_haul_type_t haul, bool use_mld_tlv, uint8_t band_bitmap);
+
+	/**!
 	 * @brief Retrieves the number of AP MLDs.
 	 *
 	 * @returns The number of AP MLDs currently stored in the AP MLD hash map.
@@ -1722,6 +1795,7 @@ public:
 	void apply_sta_cap_to_maps(const char *key, em_sta_info_t *info);
 	void apply_sta_disassociation(const em_client_assoc_event_t &event);
 	void apply_sta_mld_association(const em_assoc_sta_mld_info_t &info);
+	void reconcile_sta_topology(const em_bus_event_type_sta_topology_reconcile_params_t &snapshot);
 
 	// Agent station-map access shared between manager and radio threads; each call takes the map lock.
 	void merge_assoc_sta_updates(dm_easy_mesh_t &src);
@@ -1734,6 +1808,11 @@ public:
 	uint8_t get_supported_mlo_modes(em_haul_type_t haul, bool bsta);
 	// Builds the AP MLD configuration for a haul without updating the data model.
 	bool build_ap_mld_for_haul(em_haul_type_t haul, em_ap_mld_info_t *out_ap_mld_info);
+
+	// Builds the AP MLD for a haul and applies it to the data model (removes it when the haul has no SSID).
+	bool update_ap_mld_for_haul(em_haul_type_t haul);
+	// Removes the AP MLD entry of a haul from the AP MLD map, if present.
+	void remove_ap_mld_info_by_haul_type(em_haul_type_t haul_type);
 
 	em_radio_cap_info_t *get_radio_cap_info(unsigned int index);
 	static em_radio_cap_info_t *get_radio_cap_info(void *dm, unsigned int index) { return (static_cast<dm_easy_mesh_t *>(dm))->get_radio_cap_info(index); }
@@ -1830,37 +1909,17 @@ public:
 	static em_radio_info_t *get_radio_info(void *dm, unsigned int index) { return (static_cast<dm_easy_mesh_t *>(dm))->get_radio_info(index); }
     
 	/**!
-	 * @brief Allocates the webconfig data used by get_radio_data().
-	 *
-	 * If the data is already allocated, the existing buffer is returned unchanged.
-	 * The buffer is owned by this object and freed in deinit().
-	 *
-	 * @returns Pointer to the webconfig data.
-	 * @retval NULL if the allocation failed.
-	 */
-	webconfig_subdoc_data_t *alloc_wifi_data();
-
-	/**!
-	 * @brief Returns the webconfig data without allocating it.
-	 *
-	 * @returns Pointer to the webconfig data.
-	 * @retval NULL if alloc_wifi_data() has not been called.
-	 */
-	webconfig_subdoc_data_t *get_wifi_data() { return m_wifi_data; }
-
-	/**!
 	 * @brief Retrieves the radio data for a given interface.
 	 *
-	 * This function looks up the radio entry in the webconfig data whose name matches
-	 * the specified interface. It does not load data: call alloc_wifi_data() and fill
-	 * u.decoded.num_radios and u.decoded.radios[] first.
+	 * This function fetches the radio data associated with the specified
+	 * interface and returns a pointer to the radio data structure.
 	 *
 	 * @param[in] radio Pointer to the interface for which radio data is required.
 	 *
 	 * @returns Pointer to the radio data structure.
-	 * @retval NULL if the webconfig data is not allocated, no radio matches, or radio is NULL.
+	 * @retval NULL if the radio data could not be retrieved.
 	 *
-	 * @note The returned pointer refers to internal data; do not free it.
+	 * @note Ensure that the radio interface is valid before calling this function.
 	 */
 	rdk_wifi_radio_t    *get_radio_data(em_interface_t *radio);
     
@@ -2816,7 +2875,59 @@ public:
 	 *
 	 * @note Ensure that all resources are properly released before the object is destroyed.
 	 */
-	virtual ~dm_easy_mesh_t();  
+	virtual ~dm_easy_mesh_t();
+
+	bool m_cfg_renew_in_progress = false;
+	// Agent side: the bSTAs got new credentials from an M8 and still need the MESH STA CONFIG push
+	bool m_bsta_reconnect_pending = false;
+	// Agent side: backhaul credentials of the last M8, waiting for that push
+	ssid_t m_bsta_new_ssid = {};
+	em_long_string_t m_bsta_new_passphrase = {};
+	// Agent side: a bSTA was the backhaul when the M8 came, so the agent re-onboards after the push
+	bool m_bsta_reconnect_reonboards = false;
+	// Agent side: monotonic second of the next push attempt after a failed one; 0 when none failed
+	long m_bsta_reconnect_retry_at = 0;
+	// Agent side: M2 configurations queued by the em threads but not yet applied by the agent
+	// thread; cfg_renew does not finish before they are, so the bSTA push sees every M8.
+	unsigned int m_m2ctrl_pending = 0;
+	// Controller side, set per SetBhCfg phase: this agent's bSTA hangs off a parent BSS (wireless
+	// backhaul), so after the M2 with the M8 it drops its bSTA and re-onboards by itself.
+	// Written on the controller thread, read on the EM thread building the M2: use the accessors.
+	bool m_bh_reconfig_reonboards = false;
+	bool is_bh_reconfig_reonboards() { return __atomic_load_n(&m_bh_reconfig_reonboards, __ATOMIC_ACQUIRE); }
+	void set_bh_reconfig_reonboards(bool reonboards) { __atomic_store_n(&m_bh_reconfig_reonboards, reonboards, __ATOMIC_RELEASE); }
+	// Agent side: monotonic time (s) of the last backhaul-reconfig M2/M8, 0 = none. OneWifi
+	// "dml" pushes re-run dev_init (re-onboarding) only within a window after it.
+	time_t m_bh_reconfig_time = 0;
+
+	/**!
+	 * @brief Whether a "dml" push still re-runs the onboarding after a backhaul reconfig.
+	 *
+	 * A leaf reconnects only once its parent switched, and every level of the tree can take up
+	 * to three 40 s phases, so the window is wide. An expired window closes for good.
+	 */
+	bool bh_reconfig_window_open();
+	// Controller side: this agent was reconfigured (M8 sent) in the current backhaul reconfig.
+	// Kept on the data model, which survives the agent's re-onboarding, so a topology node that
+	// is re-created meanwhile does not make the agent a candidate (and get an M8) again.
+	// Written on the controller thread during the walk, read on the EM thread gating the M2
+	// (handle_autoconfig_wsc_m1): every access goes through the atomic accessors below. Kept a
+	// plain bool rather than std::atomic so dm_easy_mesh_t stays copyable.
+	bool m_bh_reconfig_processed = false;
+	bool is_bh_reconfig_processed() { return __atomic_load_n(&m_bh_reconfig_processed, __ATOMIC_ACQUIRE); }
+	void set_bh_reconfig_processed(bool processed) { __atomic_store_n(&m_bh_reconfig_processed, processed, __ATOMIC_RELEASE); }
+	// Controller side: this agent was in the topology when the backhaul reconfig started, so it gets
+	// its M2 in its own phase. An agent that joins during the walk is not part of it: its M2 is held
+	// until the walk ends and no phase picks it. Same thread use and accessors as above.
+	bool m_bh_reconfig_enrolled = false;
+	bool is_bh_reconfig_enrolled() { return __atomic_load_n(&m_bh_reconfig_enrolled, __ATOMIC_ACQUIRE); }
+	void set_bh_reconfig_enrolled(bool enrolled) { __atomic_store_n(&m_bh_reconfig_enrolled, enrolled, __ATOMIC_RELEASE); }
+	// Controller side: phases in which this agent was a candidate but no M2 went out. Kept on the
+	// data model for the same reason as m_bh_reconfig_processed.
+	unsigned int m_bh_reconfig_fail_count = 0;
+	// Controller side, per SetBhCfg phase: this agent's candidate radios hosting a backhaul AP
+	// that have not had their M2 yet; it counts as reconfigured only once this is 0
+	unsigned int m_bh_reconfig_bh_radios_left = 0;
 };
 
 #endif

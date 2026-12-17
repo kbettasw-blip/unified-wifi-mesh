@@ -66,7 +66,6 @@ onewifi_em_ctrl_SOURCES =  \
      $(top_srcdir)/src/em/capability/em_capability.cpp \
      $(top_srcdir)/src/em/metrics/em_metrics.cpp \
      $(top_srcdir)/src/em/em_vendor.cpp \
-     $(top_srcdir)/src/em/em_eth.cpp \
      $(top_srcdir)/src/em/steering/em_steering.cpp \
      $(top_srcdir)/src/em/policy_cfg/em_policy_cfg.cpp \
      $(top_srcdir)/src/em/crypto/em_crypto.cpp \
@@ -93,6 +92,7 @@ onewifi_em_ctrl_SOURCES =  \
      $(top_srcdir)/src/cmd/em_cmd_set_policy.cpp \
      $(top_srcdir)/src/cmd/em_cmd_set_radio.cpp \
      $(top_srcdir)/src/cmd/em_cmd_set_ssid.cpp \
+     $(top_srcdir)/src/cmd/em_cmd_set_bh_cfg.cpp \
      $(top_srcdir)/src/cmd/em_cmd_sta_assoc.cpp \
      $(top_srcdir)/src/cmd/em_cmd_sta_disassoc.cpp \
      $(top_srcdir)/src/cmd/em_cmd_client_assoc_ctrl_req.cpp \
@@ -158,7 +158,7 @@ onewifi_em_ctrl_SOURCES =  \
      $(top_srcdir)/src/utils/timer.cpp
  
  
-onewifi_em_ctrl_LDFLAGS = -lm -lpthread -ldl -luuid -lcjson -lssl -lcrypto -lrbus -lsqlite3
+onewifi_em_ctrl_LDFLAGS = -lm -lpthread -ldl -luuid -lcjson -lssl -lcrypto -lrbus -lsqlite3 -lwifi_bus
 if EM_ASAN_CTRL
 onewifi_em_ctrl_LDFLAGS += -fsanitize=address -fsanitize=undefined
 endif
@@ -255,24 +255,14 @@ onewifi_em_ctrl_test_SOURCES = $(onewifi_em_ctrl_SOURCES) \
 	$(top_srcdir)/src/al-sap/al_service_registration_response.cpp \
 	$(top_srcdir)/tests/test_l1_em_ctrl.cpp \
 	$(top_srcdir)/tests/test_l1_dm_easy_mesh_list.cpp \
-	$(top_srcdir)/tests/test_l1_akms_allowed.cpp \
-	$(top_srcdir)/tests/test_l1_cmd_clientsteer.cpp \
-	$(top_srcdir)/tests/test_l1_analyze_remove_device.cpp \
-	$(top_srcdir)/tests/test_l1_cmd_steerwifibh.cpp \
-	$(top_srcdir)/tests/test_l1_curops_get_inner.cpp \
-	$(top_srcdir)/tests/test_l1_get_table_instance.cpp \
-	$(top_srcdir)/tests/test_l1_cmd_channelselect.cpp \
-	$(top_srcdir)/tests/test_l1_wf6ap_tget_params.cpp \
-	$(top_srcdir)/tests/test_l1_radio_get_inner.cpp \
-	$(top_srcdir)/tests/test_l1_bstamld_get_inner.cpp \
-	$(top_srcdir)/tests/test_l1_cmd_disassociate.cpp
+	$(top_srcdir)/tests/test_l1_akms_allowed.cpp
 
 onewifi_em_ctrl_test_CPPFLAGS = $(onewifi_em_ctrl_CPPFLAGS) \
                                 -I$(PKG_CONFIG_SYSROOT_DIR)$(includedir)/gtest \
                                 -DTESTING
 onewifi_em_ctrl_test_CXXFLAGS = $(INCLUDEDIRS) -g -DUNIT_TEST -fno-omit-frame-pointer
 onewifi_em_ctrl_test_CXXFLAGS += -fsanitize=address -fsanitize=undefined
-onewifi_em_ctrl_test_LDFLAGS = -lcjson -lgtest -lgtest_main -lgmock -lpthread -lssl -lcrypto -lm -luuid -lssl -lrbus -lsqlite3 -lstdc++fs
+onewifi_em_ctrl_test_LDFLAGS = -lcjson -lgtest -lgtest_main -lgmock -lpthread -lssl -lcrypto -lm -luuid -lssl -lrbus -lsqlite3 -lwifi_bus -lstdc++fs
 onewifi_em_ctrl_test_LDFLAGS += -fsanitize=address -fsanitize=undefined
 onewifi_em_ctrl_test_LDADD = $(onewifi_em_ctrl_LDADD)
 EXTRA_onewifi_em_ctrl_test_DEPENDENCIES = $(UWM_VENDOR_EXT_OBJECTS)

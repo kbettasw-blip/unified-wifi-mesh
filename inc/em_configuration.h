@@ -19,7 +19,6 @@
 #ifndef EM_CONFIGURATION_H
 #define EM_CONFIGURATION_H
 
-#include <atomic>
 #include "em_base.h"
 #include "em_crypto.h"
 #include "dm_easy_mesh.h"
@@ -503,18 +502,6 @@ class em_configuration_t {
 	int send_topology_notification_by_client(mac_address_t sta, bssid_t bssid, bool assoc);
 
 	/**!
-	 * @brief Builds and sends a Topology Notification, optionally with a Client Association Event TLV.
-	 *
-	 * @param[in] sta The MAC address of the station, ignored without the client event.
-	 * @param[in] bssid The BSSID of the network, ignored without the client event.
-	 * @param[in] assoc Boolean indicating association status, ignored without the client event.
-	 * @param[in] with_client_event Whether to include the Client Association Event TLV.
-	 *
-	 * @returns int Message length on success, -1 on failure.
-	 */
-	int send_topology_notification_msg(mac_address_t sta, bssid_t bssid, bool assoc, bool with_client_event);
-
-	/**!
 	 * @brief Sends a Failed Connection message
 	 *
 	 * Message content:
@@ -750,7 +737,7 @@ class em_configuration_t {
 	 * @note Ensure the buffer is properly allocated and the length is correct before calling this function.
 	 */
 	int handle_autoconfig_wsc_m2(unsigned char *buff, unsigned int len);
-    
+
 	/**!
 	 * @brief Handles the WSC M1 message.
 	 *
@@ -840,6 +827,7 @@ class em_configuration_t {
 	 *
 	 * @param[in] buff Pointer to the buffer containing the topology response data.
 	 * @param[in] len Length of the data in the buffer.
+	 * @param[out] radio_count Number of radios in the AP Operational BSS TLV.
 	 *
 	 * @returns int Status code indicating success or failure.
 	 * @retval 0 on success.
@@ -847,7 +835,7 @@ class em_configuration_t {
 	 *
 	 * @note Ensure the buffer is properly allocated and the length is correct before calling this function.
 	 */
-	int handle_topology_response(unsigned char *buff, unsigned int len);
+	int handle_topology_response(unsigned char *buff, unsigned int len, unsigned int &radio_count);
     
 	/**!
 	 * @brief Handles topology notifications.
@@ -865,7 +853,8 @@ class em_configuration_t {
 	 */
 	int handle_topology_notification(unsigned char *buff, unsigned int len);
 	int handle_bsta_radio_cap(unsigned char *buff, unsigned int len);
-	int handle_assoc_sta_mld_conf_rep_tlv(unsigned char *buff, unsigned int len);
+	int handle_assoc_sta_mld_conf_rep_tlv(unsigned char *buff, unsigned int len,
+        em_assoc_sta_mld_info_t *info = NULL);
 
 	/**!
 	 * @brief Handles the operational BSS for the access point.
@@ -1073,16 +1062,6 @@ class em_configuration_t {
 	int handle_vendor_specific_tlv(unsigned char *buff, unsigned int len);
 
 	/**!
-	 * @brief Parses the Airties Ethernet Interface vendor TLV and stores it in the device info.
-	 *
-	 * @param[in] value Pointer to the TLV payload following the Airties OUI and TLV ID.
-	 * @param[in] len Length of the payload.
-	 *
-	 * @returns int 0 on success, -1 on failure.
-	 */
-	int handle_eth_interface_vendor_tlv(unsigned char *value, unsigned int len);
-
-	/**!
 	 * @brief Creates an M1 message.
 	 *
 	 * This function is responsible for creating an M1 message and storing it in the provided buffer.
@@ -1101,11 +1080,34 @@ class em_configuration_t {
 	 * @param[in] buff Pointer to the buffer where the message will be created.
 	 * @param[in] haul_type The type of haul for which the message is being created.
 	 *
-	 * @returns The length of the created message as an unsigned short.
+	 * @returns The message length, 0 when the haul is disabled/not present, or -1 on failure.
 	 *
 	 * @note Ensure that the buffer is properly allocated and the haul type is valid before calling this function.
 	 */
-	unsigned short create_m2_msg(unsigned char *buff, em_haul_type_t haul_type);
+	int create_m2_msg(unsigned char *buff, em_haul_type_t haul_type);
+
+
+
+	/**!
+	 * @brief Creates an M8 WSC message for backhaul SSID reconfiguration.
+	 *
+	 * Builds a WSC attribute blob with msg_type=M8 containing encrypted
+	 * backhaul SSID and passphrase. Appended as an additional WSC TLV
+	 * in the autoconfig WSC CMDU only during set_bh_cfg commands.
+	 *
+	 * @param[out] buff Buffer where the M8 message will be written.
+	 * @returns Length of the created M8 message, or 0 if backhaul SSID not found.
+	 */
+	unsigned short create_m8_msg(unsigned char *buff);
+
+	/**!
+	 * @brief Returns the WSC message type from a raw WSC attribute blob.
+	 *
+	 * @param[in] buff Pointer to WSC attribute data (inside a WSC TLV value).
+	 * @param[in] len Length of the WSC attribute data.
+	 * @returns The em_wsc_msg_type_t found, or em_wsc_msg_type_none.
+	 */
+	static em_wsc_msg_type_t get_wsc_blob_msg_type(unsigned char *buff, unsigned int len);
     
 	virtual unsigned short create_traffic_separation_policy_tlv(unsigned char *buff) = 0;
     
@@ -1142,16 +1144,6 @@ class em_configuration_t {
 	 * calling this function.
 	 */
 	int create_vendor_operational_bss_tlv(unsigned char *buff);
-
-	/**!
-	 * @brief Creates the Airties Ethernet Interface vendor TLV (ID 0x000F).
-	 *
-	 * @param[out] buff Buffer where the TLV value is stored.
-	 * @param[in] max_len Space available in buff.
-	 *
-	 * @returns short Size of the TLV value, or 0 if there is nothing to report or it does not fit.
-	 */
-	short create_vendor_eth_interface_tlv(unsigned char *buff, size_t max_len);
 
 	/**
 	 * @brief Creates a Backhaul STA Radio Capabilities TLV (17.2.65)
@@ -1684,13 +1676,38 @@ private:
     unsigned char m_m2_msg[MAX_EM_BUFF_SZ*EM_MAX_BANDS];
     size_t m_m1_length;
     size_t m_m2_length;
+    uint16_t m_peer_auth_type_flags;
 
-    unsigned char m_m2_authenticator[em_haul_type_max][SHA256_MAC_LEN];
-    unsigned int m_m2_authenticator_len[em_haul_type_max];
-    unsigned char m_m2_encrypted_settings[em_haul_type_max][MAX_EM_BUFF_SZ];
-    unsigned int m_m2_encrypted_settings_len[em_haul_type_max];
+    // One slot per M2 WSC TLV (at most one per haul type) plus one reserved for the M8, so an M8 is
+    // always decoded and authenticated even when the M2 carries every haul type
+#define EM_M2_WSC_SLOTS (em_haul_type_max + 1)
+    unsigned char m_m2_authenticator[EM_M2_WSC_SLOTS][SHA256_MAC_LEN];
+    unsigned int m_m2_authenticator_len[EM_M2_WSC_SLOTS];
+    unsigned char m_m2_encrypted_settings[EM_M2_WSC_SLOTS][MAX_EM_BUFF_SZ];
+    unsigned int m_m2_encrypted_settings_len[EM_M2_WSC_SLOTS];
+    // last time autoconfig_search was re-sent while waiting for M2 (0 = not yet retried)
+    time_t m_m2_pending_retry_time = 0;
+    // controller: monotonic time (s) the last M2 was sent on this radio
+    time_t m_m2_sent_time = 0;
+    // Set while building an M2 that carries an M8 to an agent that re-onboards by itself
+    // (wireless backhaul); handle_m2_tx then skips em_config for that M2 only
+    bool m_m2_skip_em_config = false;
 
 public:
+    // Controller: radio state when a set_bh_cfg phase started; a radio that got no M2 goes back to
+    // it, so a given-up agent is not left misconfigured (steer, CACR and ACL commands need configured)
+    em_state_t m_state_before_bh_cfg = em_state_ctrl_configured;
+
+	/**!
+	 * @brief Monotonic time (seconds) the last M2 was sent on this radio, 0 if none.
+	 */
+	time_t get_m2_sent_time() { return m_m2_sent_time; }
+
+	/**!
+	 * @brief Enters wsc_m2_sent and records when, which the duplicate M1 guard needs.
+	 */
+	void mark_m2_sent();
+
 
 	/* Parse a received AKM Suite Capabilities TLV and store per-BSS AKMs derived
 	 * from the profile assigned to each BSS's haul type (resolved from dm, then from
@@ -1790,18 +1807,7 @@ public:
 	*
 	* @note Ensure that the system is initialized before calling this function.
 	*/
-	int send_topology_query_msg(unsigned short *query_id = NULL);
-
-	/**!
-	 * @brief Sends a Topology Notification without a Client Association Event TLV.
-	 *
-	 * Signals a change of the local topology (e.g. an Ethernet link change); the receiving
-	 * Multi-AP Controller is expected to query the topology (17.1.5: the Client Association
-	 * Event TLV is zero or one).
-	 *
-	 * @returns int Message length on success, -1 on failure.
-	 */
-	int send_topology_notification();
+	int send_topology_query_msg();
     
 	/**!
 	 * @brief Sends an auto-configuration renewal message.
@@ -1830,23 +1836,24 @@ public:
 	 * @note Ensure that the encryption keys are properly initialized
 	 * before calling this function.
 	 */
-	int handle_encrypted_settings(unsigned int wsc_tlv_count, m2ctrl_radioconfig& radioconfig);
+	int handle_encrypted_settings(unsigned int wsc_tlv_count, m2ctrl_radioconfig& radioconfig, bool is_bh_reconfig = false);
     
 	/**!
-	 * @brief Creates encrypted settings based on the provided buffer and haul type.
+	 * @brief Creates encrypted WSC settings for one haul profile.
 	 *
-	 * This function takes a buffer and a haul type as input and generates encrypted settings.
+	 * @param[out] buff Output buffer for the IV and encrypted settings.
+         * @param[in] haul_type Profile haul being configured.
+         * @param[in] profile The exact profile selected by the M2 builder.
+         * @param[in] mrsno_enabled Whether the AirTies MRSNO profile bit is set.
+         * @param[in] mrsno_auth_type Validated WSC AuthType for MRSNO, or zero otherwise.
 	 *
-	 * @param[out] buff Pointer to the buffer where the encrypted settings will be stored.
-	 * @param[in] haul_type The type of haul to be used for encryption.
-	 *
-	 * @returns int
-	 * @retval 0 on success
-	 * @retval -1 on failure
+	 * @returns Encrypted payload length, or -1 on failure.
 	 *
 	 * @note Ensure that the buffer is properly allocated before calling this function.
 	 */
-	int create_encrypted_settings(unsigned char *buff, em_haul_type_t haul_type);
+	int create_encrypted_settings(unsigned char *buff, em_haul_type_t haul_type,
+					const em_network_ssid_info_t *profile,
+					bool mrsno_enabled, uint16_t mrsno_auth_type);
     
 	/**!
 	 * @brief Creates an authenticator using the provided buffer.
@@ -2356,9 +2363,6 @@ public:
     unsigned char m_emsk[WPS_EMSK_LEN];
     unsigned int m_renew_tx_cnt;
     unsigned int m_topo_query_tx_cnt;
-    /* ID of the outstanding refresh Topology Query, -1 if none. A single value so that the pending
-     * state and its ID are updated together across the protocol threads of the radios of an AL */
-    std::atomic<int32_t> m_pending_topo_query;
     
 	/**!
 	 * @brief Constructor for em_configuration_t.

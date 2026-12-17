@@ -223,27 +223,39 @@ char *dm_network_ssid_t::haul_type_to_string(em_haul_type_t type, em_string_t   
 {
 	switch (type) {
 		case em_haul_type_fronthaul:
-			strncpy(str, "Fronthaul", strlen("Fronthaul") + 1);
+			strlcpy(str, "Fronthaul", sizeof(em_string_t));
 			break;
 
 		case em_haul_type_backhaul:
-			strncpy(str, "Backhaul", strlen("Backhaul") + 1);
+			strlcpy(str, "Backhaul", sizeof(em_string_t));
 			break;
 		
 		case em_haul_type_iot:
-			strncpy(str, "IoT", strlen("IoT") + 1);
+			strlcpy(str, "IoT", sizeof(em_string_t));
 			break;
 
 		case em_haul_type_configurator:
-			strncpy(str, "Configurator", strlen("Configurator") + 1);
+			strlcpy(str, "Configurator", sizeof(em_string_t));
 			break;
 
 		case em_haul_type_hotspot:
-			strncpy(str, "Hotspot", strlen("Hotspot") + 1);
+			strlcpy(str, "Hotspot", sizeof(em_string_t));
+			break;
+
+		case em_haul_type_additional_fronthaul_1:
+			strlcpy(str, "AdditionalFronthaul1", sizeof(em_string_t));
+			break;
+
+		case em_haul_type_additional_fronthaul_2:
+			strlcpy(str, "AdditionalFronthaul2", sizeof(em_string_t));
+			break;
+
+		case em_haul_type_additional_fronthaul_3:
+			strlcpy(str, "AdditionalFronthaul3", sizeof(em_string_t));
 			break;
 
 		case em_haul_type_max:
-			strncpy(str, "Unknown", strlen("Unknown") + 1);
+			strlcpy(str, "Unknown", sizeof(em_string_t));
 			break;
 	}
 
@@ -264,6 +276,12 @@ em_haul_type_t dm_network_ssid_t::haul_type_from_string(em_string_t str)
         type = em_haul_type_configurator;
 	} else if (strncmp(str, "Hotspot", strlen(str)) == 0) {
 		type = em_haul_type_hotspot;
+	} else if (strncmp(str, "AdditionalFronthaul1", strlen(str)) == 0) {
+		type = em_haul_type_additional_fronthaul_1;
+	} else if (strncmp(str, "AdditionalFronthaul2", strlen(str)) == 0) {
+		type = em_haul_type_additional_fronthaul_2;
+	} else if (strncmp(str, "AdditionalFronthaul3", strlen(str)) == 0) {
+		type = em_haul_type_additional_fronthaul_3;
     } else {
         type = em_haul_type_max;
     }

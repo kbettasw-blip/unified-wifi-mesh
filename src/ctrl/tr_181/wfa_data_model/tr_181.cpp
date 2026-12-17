@@ -80,6 +80,15 @@ int tr_181_t::wfa_set_bus_callbackfunc_pointers(const char *full_namespace, bus_
         ELEMENT(DE_SSID_MFPCONFIG,        CALLBACK_GETTER(ssid_get)),
         ELEMENT(DE_SSID_MOBDOMAIN,        CALLBACK_GETTER(ssid_get)),
         ELEMENT(DE_SSID_HAULTYPE,         CALLBACK_GETTER(ssid_get)),
+        ELEMENT(DE_NETWORK_PROVDPPNOE,    CALLBACK_GETTER(network_get)),
+        /* No table get handler: with one, the bus resolves a row name (ProvisionedDPP.<n>) to the row
+         * template, which has no callbacks, so deleting a row fails with "element does not exist" (17). */
+        ELEMENT(DE_PROVDPP_TABLE,         CB(.get_handler = NULL, .set_handler = NULL,
+                                             .table_add_row_handler = provdpp_table_add_row_handler,
+                                             .table_remove_row_handler = provdpp_table_remove_row_handler,
+                                             NULL, NULL)),
+        ELEMENT(DE_PROVDPP_ALIAS,         CB(.get_handler = provdpp_get, .set_handler = provdpp_set, NULL, NULL, NULL, NULL)),
+        ELEMENT(DE_PROVDPP_DPPURI,        CB(.get_handler = provdpp_get, .set_handler = provdpp_set, NULL, NULL, NULL, NULL)),
         ELEMENT(DE_DEVICE_TABLE,          CALLBACK_GETTER(device_tget)),
         ELEMENT(DE_DEVICE_ID,                     CALLBACK_GETTER(device_get)),
         ELEMENT(DE_DEVICE_MAPCAP,                 CALLBACK_GETTER(device_get)),
@@ -92,8 +101,8 @@ int tr_181_t::wfa_set_bus_callbackfunc_pointers(const char *full_namespace, bus_
         ELEMENT(DE_DEVICE_MFCMODEL,               CALLBACK_GETTER(device_get)),
         ELEMENT(DE_DEVICE_SWVERSION,              CALLBACK_GETTER(device_get)),
         ELEMENT(DE_DEVICE_EXECENV,                CALLBACK_GETTER(device_get)),
-        ELEMENT(DE_DEVICE_LSDSTALIST,             CALLBACK_GETTER(device_get)),
-        ELEMENT(DE_DEVICE_BTMSDSTALIST,           CALLBACK_GETTER(device_get)),
+        ELEMENT(DE_DEVICE_LSDSTALIST,             CALLBACK_GETTER_SETTER(device_get, device_set)),
+        ELEMENT(DE_DEVICE_BTMSDSTALIST,           CALLBACK_GETTER_SETTER(device_get, device_set)),
         ELEMENT(DE_DEVICE_MAXVIDS,                CALLBACK_GETTER(device_get)),
         ELEMENT(DE_DEVICE_TSEPPOLI,               CALLBACK_GETTER(device_get)),
         ELEMENT(DE_DEVICE_STVMAP,                 CALLBACK_GETTER(device_get)),
@@ -133,23 +142,6 @@ int tr_181_t::wfa_set_bus_callbackfunc_pointers(const char *full_namespace, bus_
         ELEMENT(DE_DEVICE_XAIRTIES_CACHED,         CALLBACK_GETTER(device_get)),
         ELEMENT(DE_DEVICE_XAIRTIES_CPUUSAGE,       CALLBACK_GETTER(device_get)),
         ELEMENT(DE_DEVICE_XAIRTIES_CPUTEMPERATURE, CALLBACK_GETTER(device_get)),
-        ELEMENT(DE_XETH_IFNOE,                    CALLBACK_GETTER(device_get)),
-        ELEMENT(DE_XETH_IF_TABLE,                 CALLBACK_GETTER(ethif_tget)),
-        ELEMENT(DE_XETH_IF_PORTID,                CALLBACK_GETTER(ethif_get)),
-        ELEMENT(DE_XETH_IF_NAME,                  CALLBACK_GETTER(ethif_get)),
-        ELEMENT(DE_XETH_IF_MACADDR,               CALLBACK_GETTER(ethif_get)),
-        ELEMENT(DE_XETH_IF_ENABLE,                CALLBACK_GETTER(ethif_get)),
-        ELEMENT(DE_XETH_IF_STATUS,                CALLBACK_GETTER(ethif_get)),
-        ELEMENT(DE_XETH_IF_DUPLEX,                CALLBACK_GETTER(ethif_get)),
-        ELEMENT(DE_XETH_IF_MAXBITRATE,            CALLBACK_GETTER(ethif_get)),
-        ELEMENT(DE_XETH_IF_CURBITRATE,            CALLBACK_GETTER(ethif_get)),
-        ELEMENT(DE_XETH_IF_BYTESSNT,              CALLBACK_GETTER(ethif_get)),
-        ELEMENT(DE_XETH_IF_BYTESRCV,              CALLBACK_GETTER(ethif_get)),
-        ELEMENT(DE_XETH_IF_PCKTSSNT,              CALLBACK_GETTER(ethif_get)),
-        ELEMENT(DE_XETH_IF_PCKTSRCV,              CALLBACK_GETTER(ethif_get)),
-        ELEMENT(DE_XETH_IF_ERRSSNT,               CALLBACK_GETTER(ethif_get)),
-        ELEMENT(DE_XETH_IF_ERRSRCV,               CALLBACK_GETTER(ethif_get)),
-        ELEMENT(DE_XETH_IF_MCPCKTSRCV,            CALLBACK_GETTER(ethif_get)),
         ELEMENT(DE_RADIO_TABLE,            CALLBACK_GETTER(radio_tget)),
         ELEMENT(DE_RADIO_ID,               CALLBACK_GETTER(radio_get)),
         ELEMENT(DE_RADIO_ENABLED,          CALLBACK_GETTER(radio_get)),
@@ -432,7 +424,6 @@ int tr_181_t::wfa_bus_register_namespace(char *full_namespace, bus_element_type_
         em_printfout("bus: bus_regDataElements failed:%s\n", full_namespace);
         return RETURN_ERR;
     }
-    em_printfout("bus: bus_regDataElements success:%s", full_namespace);
 
     return RETURN_OK;
 }
@@ -469,13 +460,6 @@ bus_error_t tr_181_t::raw_data_set(raw_data_t *p_data, uint32_t u)
 {
     p_data->data_type = bus_data_type_uint32;
     p_data->raw_data.u32 = u;
-    return bus_error_success;
-}
-
-bus_error_t tr_181_t::raw_data_set(raw_data_t *p_data, uint64_t u)
-{
-    p_data->data_type = bus_data_type_uint64;
-    p_data->raw_data.u64 = u;
     return bus_error_success;
 }
 
@@ -643,6 +627,61 @@ bus_error_t tr_181_t::ssid_get(char *event_name, raw_data_t *p_data, bus_user_da
     return bus_error_general;
 }
 
+bus_error_t tr_181_t::provdpp_tget(char *event_name, raw_data_t *p_data, bus_user_data_t *user_data)
+{
+    em_ctrl_t *em_ctrl = em_ctrl_t::get_em_ctrl_instance();
+
+    if (em_ctrl != NULL) {
+        return em_ctrl->get_dm_ctrl()->provdpp_tget(event_name, p_data);
+    }
+
+    return bus_error_general;
+}
+
+bus_error_t tr_181_t::provdpp_get(char *event_name, raw_data_t *p_data, bus_user_data_t *user_data)
+{
+    em_ctrl_t *em_ctrl = em_ctrl_t::get_em_ctrl_instance();
+
+    if (em_ctrl != NULL) {
+        return em_ctrl->get_dm_ctrl()->provdpp_get(event_name, p_data);
+    }
+
+    return bus_error_general;
+}
+
+bus_error_t tr_181_t::provdpp_set(char *event_name, raw_data_t *p_data, bus_user_data_t *user_data)
+{
+    em_ctrl_t *em_ctrl = em_ctrl_t::get_em_ctrl_instance();
+
+    if (em_ctrl != NULL) {
+        return em_ctrl->get_dm_ctrl()->provdpp_set(event_name, p_data);
+    }
+
+    return bus_error_general;
+}
+
+bus_error_t tr_181_t::provdpp_table_add_row_handler(const char* table_name, const char* alias_name, uint32_t* instance_number)
+{
+    em_ctrl_t *em_ctrl = em_ctrl_t::get_em_ctrl_instance();
+
+    if (em_ctrl != NULL) {
+        return em_ctrl->get_dm_ctrl()->provdpp_add_row(table_name, alias_name, instance_number);
+    }
+
+    return bus_error_general;
+}
+
+bus_error_t tr_181_t::provdpp_table_remove_row_handler(const char* row_name)
+{
+    em_ctrl_t *em_ctrl = em_ctrl_t::get_em_ctrl_instance();
+
+    if (em_ctrl != NULL) {
+        return em_ctrl->get_dm_ctrl()->provdpp_remove_row(row_name);
+    }
+
+    return bus_error_general;
+}
+
 bus_error_t tr_181_t::device_get(char *event_name, raw_data_t *p_data, bus_user_data_t *user_data)
 {
     em_ctrl_t *em_ctrl = em_ctrl_t::get_em_ctrl_instance();
@@ -651,6 +690,17 @@ bus_error_t tr_181_t::device_get(char *event_name, raw_data_t *p_data, bus_user_
         return em_ctrl->get_dm_ctrl()->device_get(event_name, p_data);
     }
     
+    return bus_error_general;
+}
+
+bus_error_t tr_181_t::device_set(char *event_name, raw_data_t *p_data, bus_user_data_t *user_data)
+{
+    em_ctrl_t *em_ctrl = em_ctrl_t::get_em_ctrl_instance();
+
+    if (em_ctrl != NULL) {
+        return em_ctrl->get_dm_ctrl()->device_set(event_name, p_data);
+    }
+
     return bus_error_general;
 }
 
@@ -963,28 +1013,6 @@ bus_error_t tr_181_t::affap_tget(char *event_name, raw_data_t *p_data, bus_user_
     return bus_error_general;
 }
 
-bus_error_t tr_181_t::ethif_get(char *event_name, raw_data_t *p_data, bus_user_data_t *user_data)
-{
-    em_ctrl_t *em_ctrl = em_ctrl_t::get_em_ctrl_instance();
-
-    if (em_ctrl != NULL) {
-        return em_ctrl->get_dm_ctrl()->ethif_get(event_name, p_data);
-    }
-
-    return bus_error_general;
-}
-
-bus_error_t tr_181_t::ethif_tget(char *event_name, raw_data_t *p_data, bus_user_data_t *user_data)
-{
-    em_ctrl_t *em_ctrl = em_ctrl_t::get_em_ctrl_instance();
-
-    if (em_ctrl != NULL) {
-        return em_ctrl->get_dm_ctrl()->ethif_tget(event_name, p_data);
-    }
-
-    return bus_error_general;
-}
-
 bus_error_t tr_181_t::stamld_get(char *event_name, raw_data_t *p_data, bus_user_data_t *user_data)
 {
     em_ctrl_t *em_ctrl = em_ctrl_t::get_em_ctrl_instance();
@@ -1197,7 +1225,6 @@ bus_error_t tr_181_t::wifi_elem_num_of_table_row(char* event_name, uint32_t* tab
 std::string tr_181_t::yang_to_tr181_path(const std::string& in)
 {
     std::string out = in;
-    em_printfout("Converting YANG path: %s", in.c_str());
 
     for (int i = 0; g_yang_map[i].yang; ++i) {
         const std::string from = g_yang_map[i].yang;

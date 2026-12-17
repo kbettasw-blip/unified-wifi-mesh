@@ -338,8 +338,10 @@ int em_cmd_cli_t::execute(char *result)
 				return -1;
 			}
             bevt->type = em_bus_event_type_scan_channel;
+            bevt->params.u.scan_params.perform_fresh_scan = true;
             info = &bevt->u.subdoc;
-            strncpy(info->name, param->u.args.fixed_args, strlen(param->u.args.fixed_args) + 1);
+            snprintf(info->name, sizeof(info->name), "%.*s",
+                     static_cast<int>(sizeof(param->u.args.fixed_args)), param->u.args.fixed_args);
 			if ((bevt->data_len = get_edited_node(node, "ChannelScanRequest", info->buff)) < 0) {
                 printf("%s:%d: failed to open file at location:%s error:%d\n", __func__, __LINE__, param->u.args.fixed_args, errno);
                 return -1;

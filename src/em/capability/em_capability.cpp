@@ -1285,10 +1285,13 @@ int em_capability_t::handle_bsta_cap_report(unsigned char *pkt_buff, unsigned in
     if (ret < 0)
         return ret;
 
+    // Put back the state bsta_cap found: forcing "configured" would skip the rest of an
+    // em_config that was interrupted between two steps. A report that comes late (after a
+    // cancel already put the state back) leaves the state alone.
     if (get_state() == em_state_ctrl_bsta_cap_pending) {
-        set_state(em_state_ctrl_configured);
-        em_printfout("Cap: Bsta Capability report processed, ctrl configured");
+        set_state(m_state_before_bsta_cap);
     }
+    em_printfout("Cap: Bsta Capability report processed, state %s", em_t::state_2_str(get_state()));
 
     return ret;
 }
@@ -1345,16 +1348,11 @@ int em_capability_t::handle_ap_radio_basic_cap(unsigned char *buff, unsigned int
 			op_class_info.op_class = static_cast<unsigned int> (basic_cap_op_class->op_class);
 			op_class_info.id.op_class = op_class_info.op_class;
 			op_class_info.max_tx_power = static_cast<int8_t> (basic_cap_op_class->max_tx_eirp);
-			unsigned int num_channels = static_cast<unsigned int> (basic_cap_op_class->num);
-			op_class_info.num_channels = num_channels;
-			if (op_class_info.num_channels > EM_MAX_CHANNELS_IN_LIST) {
-				em_printfout("Truncating channel count %u", op_class_info.num_channels);
-				op_class_info.num_channels = EM_MAX_CHANNELS_IN_LIST;
-			}
+			op_class_info.num_channels = static_cast<unsigned int> (basic_cap_op_class->num);
 			for (j = 0; j < op_class_info.num_channels; j++) {
 				op_class_info.channels[j] = static_cast<unsigned int> (basic_cap_op_class->channels.channel[j]);
 			}
-			basic_cap_op_class = reinterpret_cast<em_op_class_t *>(reinterpret_cast<unsigned char *> (basic_cap_op_class) + sizeof(em_op_class_t) + num_channels);
+			basic_cap_op_class = reinterpret_cast<em_op_class_t *>(reinterpret_cast<unsigned char *> (basic_cap_op_class) + sizeof(em_op_class_t) + op_class_info.num_channels);
  			op_class_obj = &dm->m_op_class[0];
 			op_class_obj = &dm->m_op_class[0];
 			// now check if the op_class already exists
@@ -1678,7 +1676,9 @@ int em_capability_t::handle_early_ap_cap_report(unsigned char *buff, unsigned in
             }
         } else if (tlv->type == em_tlv_type_profile_2_ap_cap){
             em_profile_2_ap_cap_t *prof = reinterpret_cast<em_profile_2_ap_cap_t *>(tlv->value);
-            dm_radio_cap_t *radio_cap = dm->get_radio_cap(get_radio_interface_mac());
+            std::vector<em_t *> em_radios;
+            get_mgr()->get_all_em_for_al_mac(dm->get_agent_al_interface_mac(), em_radios);
+            dm_radio_cap_t *radio_cap = dm->get_radio_cap(em_radios.front()->get_radio_interface_mac());
             if (radio_cap != NULL){
             em_radio_cap_info_t *cap_info = radio_cap->get_radio_cap_info();
 
@@ -1934,6 +1934,9 @@ int em_capability_t::handle_ap_cap_report(unsigned char *buff, unsigned int len)
             radio_info->unassociated_sta_link_mterics_nonopclass_inclusion_policy = ap_cap->unassociated_client_link_metrics_non_op_channels;
             radio_info->unassociated_sta_link_mterics_opclass_inclusion_policy = ap_cap->unassociated_client_link_metrics_op_channels;
             radio_info->support_rcpi_steering = ap_cap->rcpi_steering;
+
+            // Store M8_bSTA_Reconfiguration capability at device level (Section 5.2.5)
+            dm->m_device.m_device_info.m8_bsta_reconfiguration = ap_cap->m8_bsta_reconfiguration ? true : false;
         } else if (tlv->type == em_tlv_type_ap_radio_basic_cap){
             em_printfout("Received AP Radio Basic Capability TLV");
             handle_ap_radio_basic_cap(tlv->value, htons(tlv->len));
@@ -2334,6 +2337,12 @@ void em_capability_t::process_ctrl_state()
 
         case em_state_ctrl_topo_sync_pending:
             // Handled by em_configuration_t::process_ctrl_state() for sta_assoc.
+            break;
+
+        case em_state_ctrl_channel_selected:
+        case em_state_ctrl_topo_synchronized:
+            // These are valid states while another state machine waits for
+            // the operating-channel/topology follow-up event.
             break;
 
         default:

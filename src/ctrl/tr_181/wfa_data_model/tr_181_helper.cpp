@@ -91,7 +91,7 @@ bool tr_181_t::parse_object_index(const char *name, int *index)
     return true;
 }
 
-// Create a HaulType array from a single value (Fronthaul/Backhaul only)
+// Create a HaulType array from a single value (any valid em_haul_type_t string)
 cJSON *tr_181_t::create_haultype_array(const char *haul_val)
 {
     if (!haul_val || *haul_val == '\0') return NULL;
@@ -111,8 +111,8 @@ cJSON *tr_181_t::create_haultype_array(const char *haul_val)
         em_printfout("ERROR: HaulType empty after trimming");
         return NULL;
     }
-    if (strcmp(tok_buf, "Fronthaul") != 0 && strcmp(tok_buf, "Backhaul") != 0) {
-        em_printfout("ERROR: Invalid HaulType value '%s' (expected Fronthaul/Backhaul)", tok_buf);
+    if (dm_network_ssid_t::haul_type_from_string(tok_buf) == em_haul_type_max) {
+        em_printfout("ERROR: Invalid HaulType value '%s'", tok_buf);
         return NULL;
     }
     cJSON *arr = cJSON_CreateArray();
@@ -392,8 +392,8 @@ cJSON *tr_181_t::create_akms_array(const char *akms_val)
     }
     /* akm_t enum values that map to a WSC M2 auth type on this stack. */
     if (strcmp(tok_buf, "psk") != 0 && strcmp(tok_buf, "sae") != 0 &&
-        strcmp(tok_buf, "psk+sae") != 0) {
-        em_printfout("ERROR: Invalid/unsupported AKMsAllowed value '%s' (expected psk/sae/psk+sae)", tok_buf);
+        strcmp(tok_buf, "psk+sae") != 0 && strcmp(tok_buf, "rsno") != 0) {
+        em_printfout("ERROR: Invalid/unsupported AKMsAllowed value '%s' (expected psk/sae/psk+sae/rsno)", tok_buf);
         return NULL;
     }
     cJSON *arr = cJSON_CreateArray();
@@ -417,6 +417,7 @@ const char *tr_181_t::akms_to_auth_type(const char *akms_val)
     if (strcmp(akms_val, "psk") == 0) return "WPA2 Personal";
     if (strcmp(akms_val, "sae") == 0) return "WPA3 Personal";
     if (strcmp(akms_val, "psk+sae") == 0) return "WPA3 Transition";
+    if (strcmp(akms_val, "rsno") == 0) return "WPA3 Compatibility";
     return NULL;
 }
 
@@ -569,4 +570,3 @@ bool tr_181_t::parse_bmq_ch_rep_obj(const bus_data_prop_t *prop, tr181_bmq_ch_re
 
     return true;
 }
-

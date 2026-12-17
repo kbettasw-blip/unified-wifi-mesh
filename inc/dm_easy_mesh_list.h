@@ -31,9 +31,13 @@ class dm_easy_mesh_list_t {
     hash_map_t  *m_list;
     em_mgr_t *m_mgr;
 	const em_interface_t *m_controller_al_intf;
+    /* Called for every data model created by this list (e.g. to apply the controller's global policy) */
+    void (*m_new_dm_cb)(dm_easy_mesh_t *dm, void *arg);
+    void *m_new_dm_arg;
 
 public:
-   
+    void set_new_dm_callback(void (*cb)(dm_easy_mesh_t *dm, void *arg), void *arg) { m_new_dm_cb = cb; m_new_dm_arg = arg; }
+
 	/**!
 	 * @brief Retrieves the data model associated with a given network ID and AL MAC address.
 	 *

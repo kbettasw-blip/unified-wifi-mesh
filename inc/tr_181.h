@@ -30,6 +30,7 @@
 #define DEVICE_WIFI_DATAELEMENTS_NETWORK_CONTROLLERID       "Device.WiFi.DataElements.Network.ControllerID"
 //#define DEVICE_WIFI_DATAELEMENTS_NETWORK_SETSSID_CMD "Device.WiFi.DataElements.Network.SetSSID()"
 #define DEVICE_WIFI_DATAELEMENTS_NETWORK_SETSSID_CMD        "Device.WiFi.DataElements.Network.SetSSID"
+#define DEVICE_WIFI_DATAELEMENTS_NETWORK_SETMLOPOLICY_CMD   "Device.WiFi.DataElements.Network.SetMLOPolicy"
 //Orchestrator
 #define DEVICE_WIFI_DATAELEMENTS_NETWORK_TOPOLOGY           "Device.WiFi.DataElements.Network.Topology"
 #define DEVICE_WIFI_DATAELEMENTS_NETWORK_NODE_SYNC          "Device.WiFi.DataElements.Network.NodeSynchronize"
@@ -38,6 +39,8 @@
 #define DEVICE_WIFI_DATAELEMENTS_FAILED_CONNECTION               "Device.WiFi.DataElements.FailedConnectionEvent.FailedConnection!"
 #define DEVICE_WIFI_DATAELEMENTS_NETWORK_METRICS_UPDATED         "Device.WiFi.DataElements.Network.X_AIRTIES_MetricsUpdated!"
 #define DEVICE_WIFI_DATAELEMENTS_DISASSOCIATION                  "Device.WiFi.DataElements.DisassociationEvent.Disassociated!"
+
+#define DEVICE_WIFI_DATAELEMENTS_CONTROLLER_BTMSTEER               "Device.WiFi.DataElements.Network.ControllerBTMSteer!"
 
 #define LIST_OF_DEFINITION_NAME "List_Of_Def"
 #define MAX_NUM_OF_OBJECTS_NAME "Num_Of_Objects"
@@ -83,6 +86,8 @@ static const yang_to_tr181_map g_yang_map[] = {
     { "ChannelScanList", "ChannelScan" },
     { "NeighborList", "NeighborBSS" },
     { "NetworkSSIDList", "SSID" },
+    { "NumberOfProvisionedDPP", "ProvisionedDPPNumberOfEntries" },
+    { "ProvisionedDPPList", "ProvisionedDPP" },
 
     { nullptr, nullptr } // Default case
 };
@@ -146,6 +151,18 @@ typedef struct {
 #define DE_SSID_MFPCONFIG       DE_NETWORK_SSID         "MFPConfig"
 #define DE_SSID_MOBDOMAIN       DE_NETWORK_SSID         "MobilityDomain"
 #define DE_SSID_HAULTYPE        DE_NETWORK_SSID         "HaulType"
+/* Device.WiFi.DataElements.Network.ProvisionedDPP (TR-181 2.19)
+ * DPP bootstrapping URIs provisioned on the Controller for onboarding new
+ * Multi-AP Agents (Wi-Fi Easy Connect 5.2.1). Writing DPPURI starts DPP
+ * onboarding for that enrollee (same path as the CLI "start_dpp" command). */
+#define DE_NETWORK_PROVDPPNOE   DATAELEMS_NETWORK       "ProvisionedDPPNumberOfEntries"
+#define DE_NETWORK_PROVDPP      DATAELEMS_NETWORK       "ProvisionedDPP.{i}."
+#define DE_PROVDPP_TABLE        DATAELEMS_NETWORK       "ProvisionedDPP.{i}"
+#define DE_PROVDPP_ROW_PREFIX   DATAELEMS_NETWORK       "ProvisionedDPP."
+#define DE_PROVDPP_TABLE_NAME   "ProvisionedDPP"
+#define DE_PROVDPP_ALIAS        DE_NETWORK_PROVDPP      "Alias"
+#define DE_PROVDPP_DPPURI       DE_NETWORK_PROVDPP      "DPPURI"
+#define TR181_PROVDPP_STORE_FILE       "/nvram/ProvisionedDPP.json"
 /* Device.WiFi.DataElements.Network.Device */
 #define DE_NETWORK_DEVICE       DATAELEMS_NETWORK       "Device.{i}."
 #define DE_DEVICE_TABLE         DATAELEMS_NETWORK       "Device.{i}"
@@ -208,27 +225,6 @@ typedef struct {
 #define DE_DEVICE_XAIRTIES_CPUUSAGE          DE_DEVICE_XAIRTIES_PROCESSSTATUS     "CPUUsage"
 #define DE_DEVICE_XAIRTIES_CPUTEMPERATURE    DE_DEVICE_XAIRTIES_PROCESSSTATUS     "CPUTemperature"
 
-/* Device.WiFi.DataElements.Network.Device.X_AIRTIES_Ethernet */
-#define DE_DEVICE_XAIRTIES_ETH  DE_NETWORK_DEVICE       "X_AIRTIES_Ethernet."
-#define DE_XETH_IFNOE           DE_DEVICE_XAIRTIES_ETH  "InterfaceNumberOfEntries"
-#define DE_XETH_IF              DE_DEVICE_XAIRTIES_ETH  "Interface.{i}."
-#define DE_XETH_IF_TABLE        DE_DEVICE_XAIRTIES_ETH  "Interface.{i}"
-#define DE_XETH_IF_PORTID       DE_XETH_IF              "PortID"
-#define DE_XETH_IF_NAME         DE_XETH_IF              "Name"
-#define DE_XETH_IF_MACADDR      DE_XETH_IF              "MACAddress"
-#define DE_XETH_IF_ENABLE       DE_XETH_IF              "Enable"
-#define DE_XETH_IF_STATUS       DE_XETH_IF              "Status"
-#define DE_XETH_IF_DUPLEX       DE_XETH_IF              "DuplexMode"
-#define DE_XETH_IF_MAXBITRATE   DE_XETH_IF              "MaxBitRate"
-#define DE_XETH_IF_CURBITRATE   DE_XETH_IF              "CurrentBitRate"
-#define DE_XETH_IF_STATS        DE_XETH_IF              "Stats."
-#define DE_XETH_IF_BYTESSNT     DE_XETH_IF_STATS        "BytesSent"
-#define DE_XETH_IF_BYTESRCV     DE_XETH_IF_STATS        "BytesReceived"
-#define DE_XETH_IF_PCKTSSNT     DE_XETH_IF_STATS        "PacketsSent"
-#define DE_XETH_IF_PCKTSRCV     DE_XETH_IF_STATS        "PacketsReceived"
-#define DE_XETH_IF_ERRSSNT      DE_XETH_IF_STATS        "ErrorsSent"
-#define DE_XETH_IF_ERRSRCV      DE_XETH_IF_STATS        "ErrorsReceived"
-#define DE_XETH_IF_MCPCKTSRCV   DE_XETH_IF_STATS        "MulticastPacketsReceived"
 /* Device.WiFi.DataElements.Network.Device.CACStatus */
 #define DE_DEVICE_CACSTAT       DE_NETWORK_DEVICE       "CACStatus.{i}."
 #define DE_CACSTAT_TABLE        DE_NETWORK_DEVICE       "CACStatus.{i}"
@@ -507,6 +503,7 @@ typedef struct {
 #define DE_UNASSOCSTA_SGNLSTR   DE_RADIO_UNASSOCSTA     "SignalStrength"
 #define DE_UNASSOCSTA_OPCLASS   DE_RADIO_UNASSOCSTA     "OperatingClass"
 #define DE_UNASSOCSTA_CHANNEL   DE_RADIO_UNASSOCSTA     "Channel"
+
 /* Device.WiFi.DataElements.Network.Device.APMLD */
 #define DE_DEVICE_APMLD         DE_NETWORK_DEVICE       "APMLD.{i}."
 #define DE_APMLD_TABLE          DE_NETWORK_DEVICE       "APMLD.{i}"
@@ -595,6 +592,7 @@ typedef struct {
 #define CALLBACK_ADD_ROW(f)          {NULL, NULL, f, NULL, NULL, NULL}
 #define CB(...)                      (bus_callback_table_t){ __VA_ARGS__ }
 #define CALLBACK_GETTER(f)           {f, NULL, NULL, NULL, NULL, NULL}
+#define CALLBACK_GETTER_SETTER(g,s)  {g, s, NULL, NULL, NULL, NULL}
 #define ELEMENT(n, f)                {const_cast<char*>(n), f}
 #define ELEMENT_TABLE_ROW(n, f)      {const_cast<char*>(n), f}
 
@@ -631,7 +629,6 @@ public:
     bus_error_t raw_data_set(raw_data_t *p_data, uint8_t u);
     bus_error_t raw_data_set(raw_data_t *p_data, uint16_t u);
     bus_error_t raw_data_set(raw_data_t *p_data, uint32_t u);
-    bus_error_t raw_data_set(raw_data_t *p_data, uint64_t u);
     bus_error_t raw_data_set(raw_data_t *p_data, const char *str);
     bus_error_t raw_data_set(raw_data_t *p_data, mac_address_t mac);
     bus_error_t raw_data_set(raw_data_t *p_data, wifi_ieee80211Variant_t var);
@@ -668,6 +665,13 @@ public:
     static bus_error_t ssid_get(char *event_name, raw_data_t *p_data, bus_user_data_t *user_data);
     static bus_error_t ssid_table_add_row_handler(const char* table_name, const char* alias_name, uint32_t* instance_number);
 
+    //ProvisionedDPP (Device.WiFi.DataElements.Network.ProvisionedDPP.{i}.)
+    static bus_error_t provdpp_tget(char *event_name, raw_data_t *p_data, bus_user_data_t *user_data);
+    static bus_error_t provdpp_get(char *event_name, raw_data_t *p_data, bus_user_data_t *user_data);
+    static bus_error_t provdpp_set(char *event_name, raw_data_t *p_data, bus_user_data_t *user_data);
+    static bus_error_t provdpp_table_add_row_handler(const char* table_name, const char* alias_name, uint32_t* instance_number);
+    static bus_error_t provdpp_table_remove_row_handler(const char* row_name);
+
     /**!
      * @brief Handles the RBUS SetSSID method invocation.
      *
@@ -687,6 +691,8 @@ public:
      * @note Ownership of input and output buffers remains with the caller.
      */
     static bus_error_t setssid_handler(const char *method_name, bus_data_prop_t *input_data,
+        bus_data_prop_t *output_data, void *async_handle);
+    static bus_error_t setmlopolicy_handler(const char *method_name, bus_data_prop_t *input_data,
         bus_data_prop_t *output_data, void *async_handle);
 
     /**!
@@ -1083,6 +1089,7 @@ public:
 
     //Device Callbacks
     static bus_error_t device_get(char* event_name, raw_data_t* p_data, struct bus_user_data* user_data);
+    static bus_error_t device_set(char* event_name, raw_data_t* p_data, struct bus_user_data* user_data);
     static bus_error_t device_tget(char *event_name, raw_data_t *p_data, bus_user_data_t *user_data);
     static bus_error_t device_table_add_row_handler(const char* table_name, const char* alias_name, uint32_t* instance_number);
 
@@ -1126,14 +1133,9 @@ public:
     static bus_error_t apmld_tget(char *event_name, raw_data_t *p_data, bus_user_data_t *user_data);
     static bus_error_t apmldcfg_get(char *event_name, raw_data_t *p_data, bus_user_data_t *user_data);
     static bus_error_t apmldcfg_set(char *event_name, raw_data_t *p_data, bus_user_data_t *user_data);
-
     //AffiliatedAP
     static bus_error_t affap_get(char *event_name, raw_data_t *p_data, bus_user_data_t *user_data);
     static bus_error_t affap_tget(char *event_name, raw_data_t *p_data, bus_user_data_t *user_data);
-
-    //X_AIRTIES_Ethernet.Interface
-    static bus_error_t ethif_get(char *event_name, raw_data_t *p_data, bus_user_data_t *user_data);
-    static bus_error_t ethif_tget(char *event_name, raw_data_t *p_data, bus_user_data_t *user_data);
 
     //STAMLD
     static bus_error_t stamld_get(char *event_name, raw_data_t *p_data, bus_user_data_t *user_data);

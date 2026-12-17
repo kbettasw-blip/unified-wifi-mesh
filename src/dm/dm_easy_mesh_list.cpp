@@ -39,7 +39,6 @@
 #include <sys/types.h>
 #include <ifaddrs.h> 
 #include "dm_easy_mesh.h"
-#include "em_eth.h"
 #include "em_cmd_dev_init.h"
 #include <cjson/cJSON.h>
 #include "em_cmd_sta_list.h"
@@ -276,7 +275,7 @@ void dm_easy_mesh_list_t::update_device(const char *key, const dm_device_t *dev)
 	dm_easy_mesh_t::macbytes_to_string(id.dev_mac, mac_str);
 
     if ((pdev = get_device(key)) != NULL) {
-        // Runtime-only metrics and Ethernet stats are updated in-place by the metrics module and are
+        // Runtime-only metrics are updated in-place by the metrics module and are
         // never carried by config-driven device objects (e.g. decoded DeviceList
         // JSON); preserve them across a config update instead of letting this
         // memcpy clobber them with zeros.
@@ -286,29 +285,15 @@ void dm_easy_mesh_list_t::update_device(const char *key, const dm_device_t *dev)
         uint32_t cached_mem = pdev->m_device_info.cached_mem;
         unsigned char cpu_load = pdev->m_device_info.cpu_load;
         unsigned char cpu_temp = pdev->m_device_info.cpu_temp;
-        {
-            // Hold the Ethernet lock across save/overwrite/restore so readers never see the cleared snapshot
-            std::lock_guard<std::mutex> lock(em_eth_data_mutex());
-            uint8_t num_eth_ports = pdev->m_device_info.num_eth_ports;
-            em_eth_port_t eth_ports[EM_MAX_ETH_PORTS];
-            memcpy(eth_ports, pdev->m_device_info.eth_ports, sizeof(eth_ports));
-            uint8_t num_eth_stats = pdev->m_device_info.num_eth_stats;
-            em_eth_stats_t eth_stats[EM_MAX_ETH_PORTS];
-            memcpy(eth_stats, pdev->m_device_info.eth_stats, sizeof(eth_stats));
 
-            memcpy(&pdev->m_device_info, &dev->m_device_info, sizeof(em_device_info_t));
+        memcpy(&pdev->m_device_info, &dev->m_device_info, sizeof(em_device_info_t));
 
-            pdev->m_device_info.uptime = uptime;
-            pdev->m_device_info.total_mem = total_mem;
-            pdev->m_device_info.free_mem = free_mem;
-            pdev->m_device_info.cached_mem = cached_mem;
-            pdev->m_device_info.cpu_load = cpu_load;
-            pdev->m_device_info.cpu_temp = cpu_temp;
-            pdev->m_device_info.num_eth_ports = num_eth_ports;
-            memcpy(pdev->m_device_info.eth_ports, eth_ports, sizeof(eth_ports));
-            pdev->m_device_info.num_eth_stats = num_eth_stats;
-            memcpy(pdev->m_device_info.eth_stats, eth_stats, sizeof(eth_stats));
-        }
+        pdev->m_device_info.uptime = uptime;
+        pdev->m_device_info.total_mem = total_mem;
+        pdev->m_device_info.free_mem = free_mem;
+        pdev->m_device_info.cached_mem = cached_mem;
+        pdev->m_device_info.cpu_load = cpu_load;
+        pdev->m_device_info.cpu_temp = cpu_temp;
 
 	    dm = get_data_model(pdev->m_device_info.id.net_id, pdev->m_device_info.id.dev_mac);
         if (dm == NULL) {
@@ -1685,7 +1670,7 @@ dm_easy_mesh_t *dm_easy_mesh_list_t::create_data_model(const char *net_id, const
 	const em_policy_t	em_policy[] = {
 						{{"OneWifiMesh", {0x00, 0x00, 0x00, 0x00, 0x00, 0x00}, {0x00, 0x00, 0x00, 0x00, 0x00, 0x00},
 							em_policy_id_type_ap_metrics_rep}, 0, {}, em_steering_policy_type_disallowed,
-							0, 0, 5, 0, false, false, false, "", false, {}, false, false, false, 0, {0, 0},
+							0, 0, 1, 0, false, false, false, "", false, {}, false, false, false, 0, {0, 0},
                             {0, {{0, "", 0}, {0, "", 0}, {0, "", 0}, {0, "", 0}, {0, "", 0}}}, {}, {}, {}, {}, {}, {}},
 						{{"OneWifiMesh", {0x00, 0x00, 0x00, 0x00, 0x00, 0x00}, {0x00, 0x00, 0x00, 0x00, 0x00, 0x00},
 							em_policy_id_type_steering_local}, 1, {{0x00, 0x00, 0x00, 0x00, 0x00, 0x00}},
@@ -1740,6 +1725,9 @@ dm_easy_mesh_t *dm_easy_mesh_list_t::create_data_model(const char *net_id, const
 
     dm = new dm_easy_mesh_t();
     dm->init();
+    if (m_new_dm_cb != NULL) {
+        m_new_dm_cb(dm, m_new_dm_arg);
+    }
 
     if (controller == true) {
         em_printfout("Creating data model as controller ...");
@@ -1809,6 +1797,20 @@ dm_easy_mesh_t *dm_easy_mesh_list_t::create_data_model(const char *net_id, const
                 net_ssid = ref_dm->get_network_ssid(i);
                 *pnet_ssid = *net_ssid;
             }
+            if (controller == false) {
+                em_printfout("Copying policies from reference DM");
+                for (dm_policy_t *pol =
+                    static_cast<dm_policy_t *>(hash_map_get_first(ref_dm->m_policy_map));
+                    pol != NULL;
+                    pol = static_cast<dm_policy_t *>(hash_map_get_next(ref_dm->m_policy_map, pol))) {
+                    if (memcmp(pol->m_policy.id.radio_mac, ZERO_MAC_ADDR,
+                               sizeof(mac_address_t)) != 0) {
+                        continue;
+                    }
+                    dm->set_policy(*pol);
+                    em_printfout("Copied policy type=%d\n", pol->m_policy.id.type);
+                }
+            }
         } else {
             em_printfout("Reference data model not found for network: %s and ctrl AL mac: %s",
                 net->m_net_info.id, util::mac_to_string(net->m_net_info.ctrl_id.mac).c_str());
@@ -1843,7 +1845,8 @@ void dm_easy_mesh_list_t::init(em_mgr_t *mgr, const em_interface_t *controller_a
 
 dm_easy_mesh_list_t::dm_easy_mesh_list_t()
 {
-
+    m_new_dm_cb = NULL;
+    m_new_dm_arg = NULL;
 }
 
 dm_easy_mesh_list_t::~dm_easy_mesh_list_t()

@@ -30,11 +30,17 @@ onewifi_em_network_optimser_CPPFLAGS = \
     -I$(top_srcdir)/src/util_crypto \
     -DUNIT_TEST
 
-onewifi_em_network_optimser_CXXFLAGS = $(INCLUDEDIRS) -g -DUNIT_TEST -Wall -Wextra -pedantic -Wpedantic -Wpointer-arith -Wcast-qual -Wcast-align -Wstrict-aliasing -fno-common -Wctor-dtor-privacy -Wold-style-cast -Woverloaded-virtual -Wsign-promo -Wstrict-null-sentinel -fstack-protector-strong -D_FORTIFY_SOURCE=2 -fPIE -pie -ftrapv -Wformat=2 -Wformat-security -Wuninitialized -Winit-self -Wsign-conversion -Weffc++ -Wno-unused-parameter -std=c++17 -fsanitize=address -fsanitize=undefined #-Wconversion -Werror -O2
+onewifi_em_network_optimser_CXXFLAGS = $(INCLUDEDIRS) -g -DUNIT_TEST -Wall -Wextra -pedantic -Wpedantic -Wpointer-arith -Wcast-qual -Wcast-align -Wstrict-aliasing -fno-common -Wctor-dtor-privacy -Wold-style-cast -Woverloaded-virtual -Wsign-promo -Wstrict-null-sentinel -fstack-protector-strong -D_FORTIFY_SOURCE=2 -fPIE -pie -ftrapv -Wformat=2 -Wformat-security -Wuninitialized -Winit-self -Wsign-conversion -Weffc++ -Wno-unused-parameter -std=c++17 #-Wconversion -Werror -O2
+if EM_ASAN_CTRL
+onewifi_em_network_optimser_CXXFLAGS += -fsanitize=address -fsanitize=undefined
+endif  # EM_ASAN_CTRL
 
 onewifi_em_network_optimser_SOURCES =  \
      $(top_srcdir)/src/network_optimiser/test_tr181.cpp
  
 onewifi_em_network_optimser_LDFLAGS = -lm -lpthread -ldl -luuid -lcjson -lssl -lcrypto -lwifi_bus -lrbus #-lwifi_webconfig
+if EM_ASAN_CTRL
+onewifi_em_network_optimser_LDFLAGS += -fsanitize=address -fsanitize=undefined
+endif  # EM_ASAN_CTRL
 onewifi_em_network_optimser_LDADD = $(top_builddir)/src/al-sap/libalsap.la
 

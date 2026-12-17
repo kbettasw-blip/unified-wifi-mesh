@@ -46,6 +46,8 @@
 #include "em_cmd_ctrl.h"
 #include "dm_easy_mesh.h"
 #include "em_orch_ctrl.h"
+#include "em_cmd_set_bh_cfg.h"
+#include "em_network_topo.h"
 #include "util.h"
 #include "wifi_util.h"
 #include "em_ext_hooks.h"
@@ -102,10 +104,18 @@ void em_ctrl_t::handle_dm_commit(em_bus_event_t *evt)
             util::mac_to_string(new_dm.m_device.m_device_info.intf.mac).c_str());
         new_dm.m_device.m_device_info.is_emplus_agent = info->is_emplus_agent;
         new_dm.m_device.set_peer_profile(info->peer_profile);
+
+        if (info->peer_profile != em_profile_type_reserved) {
+            new_dm.m_device.m_device_info.profile = info->peer_profile;
+        }
         new_dm.set_db_cfg_param(db_cfg_type_device_list_update, "");
         m_data_model.set_config(&new_dm);
     } else {
         dm->get_device_info()->is_emplus_agent = info->is_emplus_agent;
+
+        if (info->peer_profile != em_profile_type_reserved) {
+            dm->get_device_info()->profile = info->peer_profile;
+        }
         dm->set_db_cfg_param(db_cfg_type_device_list_update, "");
     }
 }
@@ -142,10 +152,15 @@ void em_ctrl_t::handle_client_assoc(em_bus_event_t *evt)
         m_ctrl_cmd->send_result(em_cmd_out_status_prev_cmd_in_progress);
     } else if ((num = m_data_model.analyze_client_assoc(evt, pcmd)) <= 0) {
         m_ctrl_cmd->send_result(status_for_noncmd(num));
-    } else if (m_orch->submit_commands(pcmd, static_cast<unsigned int> (num)) > 0) {
-        m_ctrl_cmd->send_result(em_cmd_out_status_success);
     } else {
-        m_ctrl_cmd->send_result(em_cmd_out_status_not_ready);
+        (void)m_orch->take_acl_stored_offline();
+        unsigned int submitted = m_orch->submit_commands(pcmd, static_cast<unsigned int> (num));
+        // A change stored for an offline agent has no command to run, but it did succeed
+        if ((submitted > 0) || (m_orch->take_acl_stored_offline() > 0)) {
+            m_ctrl_cmd->send_result(em_cmd_out_status_success);
+        } else {
+            m_ctrl_cmd->send_result(em_cmd_out_status_not_ready);
+        }
     }
 }
 
@@ -274,11 +289,29 @@ void em_ctrl_t::handle_config_renew(em_bus_event_t *evt)
     }
 }
 
+// Covers in-flight duplicate M1s only. Well below the agent's 30s M1 retry
+// (EM_M2_PENDING_RETRY_SECS) and a bSTA reconnect after reconfig, so those are still honoured.
+#define EM_M2_SENT_M1_GUARD_SECS 5
+
 void em_ctrl_t::handle_m2_tx(em_bus_event_t *evt)
 {
+    // During backhaul reconfig, an agent on a wireless backhaul whose M2 carried an M8 will drop
+    // its bSTA, reconnect with the new credentials and re-onboard on its own, so skip em_config
+    // (topology query) for that M2 only. The decision was taken when the M2 was built and comes
+    // with this event, so no state is shared with the em thread. Agents that got a plain M2
+    // (co-located, or newly joining during the reconfig) or an M8 over a wired backhaul still
+    // need em_config. Not tied to the reconfig being active: the last phase can finish before
+    // this event arrives, and the agent re-onboards either way.
+    em_bus_event_type_m2_tx_params_t *params =
+        reinterpret_cast<em_bus_event_type_m2_tx_params_t *>(evt->u.raw_buff);
+    if (params->skip_em_config) {
+        em_printfout("handle_m2_tx: skipping em_config for agent that received M8 during backhaul reconfig");
+        return;
+    }
+
     em_cmd_t *pcmd[EM_MAX_CMD] = {NULL};
     int num;
-    
+
     if ((num = m_data_model.analyze_m2_tx(evt, pcmd)) > 0) {
         m_orch->submit_commands(pcmd, static_cast<unsigned int> (num));
     }
@@ -408,6 +441,42 @@ void em_ctrl_t::handle_sta_mld_update(em_bus_event_t *evt)
     dm->apply_sta_mld_association(update.info);
 }
 
+void em_ctrl_t::handle_sta_topology_reconcile(em_bus_event_t *evt)
+{
+    // Validate and copy the queued snapshot before resolving its device model;
+    // the parser's input frame and stack snapshot are no longer owned here.
+    em_bus_event_type_sta_topology_reconcile_params_t snapshot;
+    if (evt->data_len != sizeof(snapshot)) {
+       em_printfout("Invalid STA topology snapshot length: %u", evt->data_len);
+        return;
+    }
+    memcpy(&snapshot, evt->u.raw_buff, sizeof(snapshot));
+    if (snapshot.assoc_sta_mld_count > EM_MAX_ASSOC_STA_MLD ||
+        snapshot.associated_bss_count > EM_MAX_BSS_PER_AGENT ||
+        snapshot.legacy_sta_count > EM_MAX_STA_PER_AGENT) {
+        em_printfout("Invalid STA topology snapshot counts");
+        return;
+    }
+
+    dm_easy_mesh_t *dm = get_data_model(GLOBAL_NET_ID, snapshot.dev);
+    if (dm == NULL) {
+        em_printfout("Discarding STA topology snapshot for removed device");
+        return;
+    }
+    dm->reconcile_sta_topology(snapshot);
+}
+
+
+void em_ctrl_t::handle_topo_sync_event(em_bus_event_t *evt)
+{
+    em_cmd_t *pcmd[EM_MAX_CMD] = {NULL};
+    int num;
+
+    if ((num = m_data_model.analyze_topo_sync_event(evt, pcmd)) > 0) {
+        m_orch->submit_commands(pcmd, static_cast<unsigned int>(num));
+    }
+}
+
 void em_ctrl_t::handle_ap_mld_update(em_bus_event_t *evt)
 {
     em_bus_event_type_ap_mld_update_params_t update;
@@ -438,7 +507,9 @@ void em_ctrl_t::handle_set_radio(em_bus_event_t *evt)
     em_cmd_t *pcmd[EM_MAX_CMD] = {NULL};
     int num;
 
-    if (m_orch->is_cmd_type_in_progress(evt) == true) {
+    // A SetRadio during a backhaul reconfig renews every agent at once (see handle_set_ssid_list)
+    if ((m_orch->is_cmd_type_in_progress(evt) == true) ||
+            ((g_network_topology != NULL) && g_network_topology->is_bh_reconfig_active())) {
         m_ctrl_cmd->send_result(em_cmd_out_status_prev_cmd_in_progress);
     } else if ((num = m_data_model.analyze_set_radio(evt, pcmd)) <= 0) {
         m_ctrl_cmd->send_result(status_for_noncmd(num));
@@ -454,9 +525,16 @@ void em_ctrl_t::handle_set_ssid_list(em_bus_event_t *evt)
     em_cmd_t *pcmd[EM_MAX_CMD] = {NULL};
     int num, ret;
 
-    if (m_orch->is_cmd_type_in_progress(evt) == true) {
+    if ((m_orch->is_cmd_type_in_progress(evt) == true) ||
+            ((g_network_topology != NULL) && g_network_topology->is_bh_reconfig_active())) {
+        // A SetSSID during a backhaul reconfig would send every agent an M2 at once, carrying the
+        // new backhaul credentials, and break the leaves-first order of the walk
         m_ctrl_cmd->send_result(em_cmd_out_status_prev_cmd_in_progress);
-    } else if ((ret = m_data_model.analyze_set_ssid(evt, pcmd)) <= 0) {
+    } else if ((ret = m_data_model.analyze_set_ssid(evt, pcmd)) == EM_PARSE_ERR_BH_CHANGE) {
+        // The backhaul entry changed (CLI SetSSID): same path as the TR-181 SetSSID, which hands
+        // a backhaul change to SetBhCfg (M8 check, leaves first)
+        handle_set_bh_cfg(evt, "SetSSID");
+    } else if (ret <= 0) {
         if (ret == EM_PARSE_ERR_NO_CHANGE) {
         	m_ctrl_cmd->send_result(em_cmd_out_status_no_change);
 		} else {
@@ -470,12 +548,154 @@ void em_ctrl_t::handle_set_ssid_list(em_bus_event_t *evt)
 
 }
 
+bool em_ctrl_t::online_agents_support_m8(mac_address_t blocking_al)
+{
+    bool ok = true;
+
+    pthread_mutex_lock(&m_mutex);
+    for (em_t *em = static_cast<em_t *>(hash_map_get_first(m_em_map)); em != NULL;
+            em = static_cast<em_t *>(hash_map_get_next(m_em_map, em))) {
+        dm_easy_mesh_t *dm = em->get_data_model();
+        if (em->is_al_interface_em() || (dm == NULL) || dm->is_controller()) {
+            continue;
+        }
+        if (dm->m_device.m_device_info.m8_bsta_reconfiguration == false) {
+            memcpy(blocking_al, dm->m_device.m_device_info.intf.mac, sizeof(mac_address_t));
+            ok = false;
+            break;
+        }
+    }
+    pthread_mutex_unlock(&m_mutex);
+
+    return ok;
+}
+
+bool em_ctrl_t::is_bh_reconfig_active()
+{
+    return (g_network_topology != NULL) && g_network_topology->is_bh_reconfig_active();
+}
+
+void em_ctrl_t::finish_bh_reconfig()
+{
+    if (g_network_topology != NULL) {
+        g_network_topology->set_bh_reconfig_active(false);
+        g_network_topology->reset_bh_reconfig();
+    }
+}
+
+/**
+ * @brief Handles the em_bus_event_type_set_bh_cfg bus event.
+ *
+ * Two execution paths:
+ *   1. Initial: checks M8 bSTA capability, validates config, stores it and submits the first phase.
+ *   2. Re-trigger: multi-phase reconfig active, submits next leaf layer directly.
+ */
+void em_ctrl_t::handle_set_bh_cfg(em_bus_event_t *evt, const char *key)
+{
+    int ret;
+    dm_easy_mesh_t dm;
+    mac_address_t blocking_al;
+
+    if (m_orch->is_cmd_type_in_progress(evt) == true) {
+        m_ctrl_cmd->send_result(em_cmd_out_status_prev_cmd_in_progress);
+        return;
+    }
+
+    // A running SetSSID or SetRadio would build its M2s from the new backhaul credentials, with no
+    // M8 and no leaves-first order
+    if ((evt->data_len != 0) && (m_orch->is_cmd_type_active(em_cmd_type_set_ssid) ||
+            m_orch->is_cmd_type_active(em_cmd_type_set_radio))) {
+        em_printfout("SetBhCfg rejected: a SetSSID or SetRadio is in progress");
+        m_ctrl_cmd->send_result(em_cmd_out_status_prev_cmd_in_progress);
+        return;
+    }
+
+    // A user SetBhCfg always carries a subdoc; the internal next-phase trigger
+    // (send_bh_reconfig_event) carries none. Do not let a user request be swallowed as a phase.
+    if (g_network_topology != NULL && g_network_topology->is_bh_reconfig_active() && (evt->data_len != 0)) {
+        em_printfout("SetBhCfg rejected: a backhaul reconfiguration is already in progress");
+        m_ctrl_cmd->send_result(em_cmd_out_status_prev_cmd_in_progress);
+        return;
+    }
+
+    // Re-trigger path: reconfig already active, submit for next phase. Phase 1 already stored the
+    // new SSIDs and loaded them into every data model (data models created later copy them), so
+    // a later phase only needs new candidates.
+    if (g_network_topology != NULL && g_network_topology->is_bh_reconfig_active()) {
+        em_cmd_t *cmd = new em_cmd_set_bh_cfg_t(evt->params, dm);
+        if (m_orch->submit_command(cmd) == false) {
+            // Nothing more to run: the walk is complete. Do not leave the reconfig flag set,
+            // or later SetBhCfg and onboarding would be blocked.
+            em_printfout("SetBhCfg: no agent left to reconfigure, backhaul reconfiguration complete");
+            finish_bh_reconfig();
+        }
+        return;
+    }
+
+    // Every online agent must support M8 bSTA reconfiguration (EasyMesh 5.2.5). An agent that
+    // cannot take the new backhaul credentials would be cut off, so the change is not processed
+    // at all. Offline agents are ignored: they get the new credentials when they onboard again.
+    if (online_agents_support_m8(blocking_al) == false) {
+        em_printfout("SetBhCfg rejected: online agent %s lacks M8 bSTA reconfiguration support",
+            util::mac_to_string(blocking_al).c_str());
+        m_ctrl_cmd->send_result(em_cmd_out_status_not_ready);
+        return;
+    }
+
+    // The topology orders the agents (leaves first); without it nothing can be reconfigured,
+    // so refuse before anything is stored
+    if (g_network_topology == NULL) {
+        em_printfout("SetBhCfg rejected: network topology is not available");
+        m_ctrl_cmd->send_result(em_cmd_out_status_not_ready);
+        return;
+    }
+
+    if ((ret = m_data_model.analyze_set_bh_cfg(evt, &dm, key)) <= 0) {
+        if (ret == EM_PARSE_ERR_NO_CHANGE) {
+            m_ctrl_cmd->send_result(em_cmd_out_status_no_change);
+        } else {
+            m_ctrl_cmd->send_result(em_cmd_out_status_invalid_input);
+        }
+        return;
+    }
+
+    // Clear every agent's progress, including agents currently detached from the tree
+    for (dm_easy_mesh_t *each = m_data_model.get_first_dm(); each != NULL;
+            each = m_data_model.get_next_dm(each)) {
+        each->set_bh_reconfig_processed(false);
+        each->set_bh_reconfig_enrolled(false);
+        each->m_bh_reconfig_fail_count = 0;
+        each->set_bh_reconfig_reonboards(false);
+    }
+    g_network_topology->reset_bh_reconfig();
+    // Only these agents have their M2 held for their phase (handle_autoconfig_wsc_m1)
+    g_network_topology->enroll_bh_reconfig();
+    g_network_topology->set_bh_reconfig_active(true);
+
+    em_cmd_t *cmd = new em_cmd_set_bh_cfg_t(evt->params, dm);
+    int rc = m_orch->preprocess_and_submit_command(cmd);
+    if (rc != 1) {
+        finish_bh_reconfig();
+    }
+    if (rc < 0) {
+        m_ctrl_cmd->send_result(em_cmd_out_status_not_ready);
+    } else {
+        // Stored either way, so report success; with no agent to reconfigure now, agents get
+        // the new backhaul credentials at their next onboarding
+        if (rc == 0) {
+            em_printfout("SetBhCfg: new backhaul configuration stored; no agent to reconfigure now");
+        }
+        m_ctrl_cmd->send_result(em_cmd_out_status_success);
+    }
+}
+
 void em_ctrl_t::handle_remove_device(em_bus_event_t *evt)
 {
     em_cmd_t *pcmd[EM_MAX_CMD] = {NULL};
     int num;
 
-    if (m_orch->is_cmd_type_in_progress(evt) == true) {
+    // Deleting an em the walk still holds as a candidate would leave it with a freed pointer
+    if ((m_orch->is_cmd_type_in_progress(evt) == true) || is_bh_reconfig_active()) {
         m_ctrl_cmd->send_result(em_cmd_out_status_prev_cmd_in_progress);
     } else if ((num = m_data_model.analyze_remove_device(evt, pcmd)) <= 0) {
         m_ctrl_cmd->send_result(status_for_noncmd(num));
@@ -546,7 +766,8 @@ void em_ctrl_t::handle_reset(em_bus_event_t *evt)
     em_cmd_t *pcmd[EM_MAX_CMD] = {NULL};
     int num = 0;
 	
-    if (m_orch->is_cmd_type_in_progress(evt) == true) {
+    // As RemoveDevice: a reset frees every em, and the walk still holds them as candidates
+    if ((m_orch->is_cmd_type_in_progress(evt) == true) || is_bh_reconfig_active()) {
         m_ctrl_cmd->send_result(em_cmd_out_status_prev_cmd_in_progress);
     } else if ((num = m_data_model.analyze_reset(evt, pcmd)) <= 0) {
         m_ctrl_cmd->send_result(status_for_noncmd(num));
@@ -556,6 +777,32 @@ void em_ctrl_t::handle_reset(em_bus_event_t *evt)
         m_ctrl_cmd->send_result(em_cmd_out_status_not_ready);
     }
 
+}
+
+void em_ctrl_t::trigger_mld_reconfig()
+{
+    em_cmd_t *pcmd[EM_MAX_CMD] = {NULL};
+    em_bus_event_t evt;
+    int num;
+
+    memset(&evt, 0, sizeof(evt));
+    evt.type = em_bus_event_type_mld_reconfig;
+
+    if (m_orch->is_cmd_type_in_progress(&evt) == true) {
+        em_printfout("MLD reconfig already in progress");
+        return;
+    }
+
+    if ((num = m_data_model.analyze_mld_reconfig(pcmd)) <= 0) {
+        em_printfout("MLD reconfig: no command built");
+        return;
+    }
+
+    if (m_orch->submit_commands(pcmd, static_cast<unsigned int>(num)) > 0) {
+        em_printfout("MLD reconfig triggered");
+    } else {
+        em_printfout("MLD reconfig: submit failed");
+    }
 }
 
 void em_ctrl_t::handle_mld_reconfig(em_bus_event_t *evt)
@@ -683,21 +930,51 @@ static const char *disassoc_initiated_by(unsigned short reason_code)
 bool em_ctrl_t::publish_event(const char *event, bus_data_prop_t *args)
 {
     wifi_bus_desc_t *desc = get_bus_descriptor();
-    raw_data_t raw;
-    bool ok;
-
     if (desc == NULL) {
         return false;
     }
 
-    memset(&raw, 0, sizeof(raw));
-    raw.data_type = bus_data_type_property;
-    raw.raw_data.bytes = args;
+    cJSON *obj = cJSON_CreateObject();
+    if (!obj) {
+        free(args);
+        return false;
+    }
 
-    /* bus_data_free_fn releases the appended nodes and the values, the head node is ours to free. */
-    ok = (desc->bus_event_publish_fn(m_data_model.get_bus_hdl(), event, &raw) == 0);
-    desc->bus_data_free_fn(&raw);
+    for (bus_data_prop_t *p = args; p != nullptr; p = p->next_data) {
+        if (!p->is_data_set || !p->name) continue;
+        switch (p->value.data_type) {
+            case bus_data_type_string:
+                if (p->value.raw_data.bytes)
+                    cJSON_AddStringToObject(obj, p->name, static_cast<const char *>(p->value.raw_data.bytes));
+                break;
+            case bus_data_type_uint32:
+                cJSON_AddNumberToObject(obj, p->name, static_cast<double>(p->value.raw_data.u32));
+                break;
+            case bus_data_type_uint64:
+                cJSON_AddNumberToObject(obj, p->name, static_cast<double>(p->value.raw_data.u64));
+                break;
+            case bus_data_type_int32:
+                cJSON_AddNumberToObject(obj, p->name, static_cast<double>(p->value.raw_data.i32));
+                break;
+            default:
+                break;
+        }
+    }
+
+    char *str = cJSON_PrintUnformatted(obj);
+    cJSON_Delete(obj);
     free(args);
+
+    if (!str) return false;
+
+    raw_data_t raw;
+    memset(&raw, 0, sizeof(raw));
+    raw.data_type = bus_data_type_string;
+    raw.raw_data.bytes = reinterpret_cast<unsigned char *>(str);
+    raw.raw_data_len = static_cast<unsigned int>(strlen(str));
+
+    bool ok = (desc->bus_event_publish_fn(m_data_model.get_bus_hdl(), event, &raw) == 0);
+    free(str);
     return ok;
 }
 
@@ -1099,7 +1376,6 @@ void em_ctrl_t::handle_2s_tick()
 
 void em_ctrl_t::handle_1s_tick()
 {
-
 }
 
 void em_ctrl_t::handle_250ms_tick()
@@ -1134,11 +1410,11 @@ void em_ctrl_t::handle_nb_event(em_nb_event_t *evt)
 #if 0
         case NB_REQTYPE_METHOD: {
             const char *method = evt->u.method.method;
-            rbusObject_t in = static_cast<rbusObject_t> (evt->u.method.in);
-            rbusObject_t out = static_cast<rbusObject_t> (evt->u.method.out);
-            rbusMethodAsyncHandle_t async = static_cast<rbusMethodAsyncHandle_t> (evt->u.method.async);
-            rbusMethodHandler_t cb = (rbusMethodHandler_t) evt->cb;
-            resp->rc = cb(NULL, method, in, out, async);
+            bus_data_prop_t *in = static_cast<bus_data_prop_t *>(evt->u.method.in);
+            bus_data_prop_t *out = static_cast<bus_data_prop_t *>(evt->u.method.out);
+            void *async = evt->u.method.async;
+            bus_method_handler_t cb = reinterpret_cast<bus_method_handler_t>(evt->cb);
+            resp->rc = cb(method, in, out, async);
         } break;
 #endif
         default:
@@ -1185,6 +1461,10 @@ void em_ctrl_t::handle_bus_event(em_bus_event_t *evt)
 
         case em_bus_event_type_set_ssid:
             handle_set_ssid_list(evt);  
+            break;
+
+        case em_bus_event_type_set_bh_cfg:
+            handle_set_bh_cfg(evt);
             break;
 
         case em_bus_event_type_remove_device:
@@ -1235,6 +1515,9 @@ void em_ctrl_t::handle_bus_event(em_bus_event_t *evt)
             handle_sta_mld_update(evt);
             break;
 
+        case em_bus_event_type_sta_topology_reconcile:
+            handle_sta_topology_reconcile(evt);
+	    break;
         case em_bus_event_type_ap_mld_update:
             handle_ap_mld_update(evt);
             break;
@@ -1245,6 +1528,10 @@ void em_ctrl_t::handle_bus_event(em_bus_event_t *evt)
 
         case em_bus_event_type_metrics_updated:
             handle_metrics_updated(evt);
+            break;
+
+        case em_bus_event_type_topo_update:
+            update_network_topology();
             break;
 
         case em_bus_event_type_m2_tx:
@@ -1261,6 +1548,10 @@ void em_ctrl_t::handle_bus_event(em_bus_event_t *evt)
 
         case em_bus_event_type_client_disassoc_stats:
             handle_client_disassoc_stats_event(evt);
+            break;
+
+	case em_bus_event_type_topo_sync:
+            handle_topo_sync_event(evt);
             break;
 
         case em_bus_event_type_mld_reconfig:
@@ -1324,8 +1615,7 @@ void em_ctrl_t::handle_topo_publish(em_bus_event_t *evt)
         em_printfout("Topology publish: cJSON_CreateObject failed");
         return;
     }
-    dm_easy_mesh_ctrl_t *dm_ctrl =
-        reinterpret_cast<dm_easy_mesh_ctrl_t *>(get_data_model(GLOBAL_NET_ID));
+    dm_easy_mesh_ctrl_t *dm_ctrl = get_dm_ctrl();
     if (dm_ctrl == NULL) {
         em_printfout("Topology publish: data model is null");
         cJSON_Delete(parent);
@@ -1587,29 +1877,6 @@ int em_ctrl_t::orch_init()
     return 0;
 }
 
-em_t *em_ctrl_t::get_first_radio_em(const unsigned char *agent_al_mac)
-{
-    dm_easy_mesh_t *dm;
-    em_t *em = NULL;
-    mac_addr_str_t mac_str;
-
-    if ((dm = get_data_model(GLOBAL_NET_ID, agent_al_mac)) == NULL) {
-        em_printfout("Cannot find data model for agent AL MAC %s", util::mac_to_string(agent_al_mac).c_str());
-        return NULL;
-    }
-    for (unsigned int i = 0; i < dm->get_num_radios(); i++) {
-        dm_easy_mesh_t::macbytes_to_string(dm->get_radio_info(i)->id.ruid, mac_str);
-        em = static_cast<em_t *>(hash_map_get(m_em_map, mac_str));
-        if (em != NULL) {
-            break;
-        }
-    }
-    if (em == NULL) {
-        em_printfout("No EM found for agent AL MAC %s", util::mac_to_string(agent_al_mac).c_str());
-    }
-    return em;
-}
-
 em_t *em_ctrl_t::find_em_for_msg_type(unsigned char *data, unsigned int len, em_t *al_em)
 {
     em_raw_hdr_t *hdr;
@@ -1678,16 +1945,20 @@ em_t *em_ctrl_t::find_em_for_msg_type(unsigned char *data, unsigned int len, em_
                 }
                 //dm = create_data_model(GLOBAL_NET_ID, const_cast<const em_interface_t *> (&intf), profile);
                 memcpy(dm_commit.mac, intf.mac, sizeof(mac_addr_t));
-                strncpy(dm_commit.net_id, GLOBAL_NET_ID, sizeof(dm_commit.net_id));
+                snprintf(dm_commit.net_id, sizeof(dm_commit.net_id), "%s", GLOBAL_NET_ID);
                 dm_commit.is_emplus_agent = is_emplus;
                 dm_commit.peer_profile = profile;
                 io_process(em_bus_event_type_dm_commit, reinterpret_cast<unsigned char *> (&dm_commit), sizeof(em_commit_info_t));
-                em_printfout("[%s] Creating data model for mac: %s net: %s emplus: %d\n", __func__, mac_str1, GLOBAL_NET_ID, is_emplus);
+                em_printfout("[%s] Creating data model for mac: %s net: %s emplus: %d profile: %d\n", __func__, mac_str1, GLOBAL_NET_ID, is_emplus, profile);
             } else {
                 dm->get_device_info()->is_emplus_agent = is_emplus;
+                if (em_msg_t(data + (sizeof(em_raw_hdr_t) + sizeof(em_cmdu_t)), len - static_cast<unsigned int> (sizeof(em_raw_hdr_t) + sizeof(em_cmdu_t))).get_profile(&profile) == true &&
+                        profile != em_profile_type_reserved) {
+                    dm->get_device_info()->profile = profile;
+                }
                 dm->set_db_cfg_param(db_cfg_type_device_list_update, "");
                 dm_easy_mesh_t::macbytes_to_string(dm->get_agent_al_interface_mac(), mac_str1);
-                em_printfout("[%s] Found existing data model for mac: %s net: %s emplus: %d\n", __func__, mac_str1, GLOBAL_NET_ID, is_emplus);
+                em_printfout("[%s] Found existing data model for mac: %s net: %s emplus: %d profile: %d\n", __func__, mac_str1, GLOBAL_NET_ID, is_emplus, dm->get_device_info()->profile);
             }
             em = al_em;
             break;
@@ -1701,11 +1972,20 @@ em_t *em_ctrl_t::find_em_for_msg_type(unsigned char *data, unsigned int len, em_
             dm_easy_mesh_t::macbytes_to_string(ruid, mac_str1);
         
             if ((em = static_cast<em_t *> (hash_map_get(m_em_map, mac_str1))) != NULL) {
-                printf("%s:%d: Found existing radio:%s\n", __func__, __LINE__, mac_str1);
-                if(em->get_state() != em_state_ctrl_wsc_m2_sent)
+                printf("%s:%d: Found existing radio:%s (state=%d)\n", __func__, __LINE__, mac_str1, em->get_state());
+                // An M1 right after our M2 is a duplicate/in-flight retransmission: restarting the
+                // exchange would invalidate the M2 the agent is about to process. Older M2s are
+                // fair game, so the agent's M1 retry and re-onboarding after a backhaul reconfig
+                // still restart the exchange.
+                struct timespec ts_now;
+                util::monotonic_now(&ts_now);
+                if ((em->get_state() == em_state_ctrl_wsc_m2_sent) && (em->get_m2_sent_time() != 0) &&
+                        ((ts_now.tv_sec - em->get_m2_sent_time()) < EM_M2_SENT_M1_GUARD_SECS)) {
+                    printf("%s:%d: Ignoring M1 for radio:%s, M2 sent %ld s ago\n", __func__, __LINE__, mac_str1,
+                            static_cast<long>(ts_now.tv_sec - em->get_m2_sent_time()));
+                } else {
                     em->set_state(em_state_ctrl_wsc_m1_pending);
-                else
-                    printf("%s:%d: Autoconf wsc msg sent already. Incorrect state = (%d)\n", __func__, __LINE__, em->get_state());
+                }
             } else {
                 if ((dm = get_data_model(GLOBAL_NET_ID, const_cast<const unsigned char *> (hdr->src))) == NULL) {
                     printf("%s:%d: Can not find data model\n", __func__, __LINE__);
@@ -1817,25 +2097,34 @@ em_t *em_ctrl_t::find_em_for_msg_type(unsigned char *data, unsigned int len, em_
         case em_msg_type_topo_resp:
         case em_msg_type_ap_cap_rprt:
         case em_msg_type_channel_pref_rprt:
-            em = get_first_radio_em(hdr->src);
+            if ((dm = get_data_model(GLOBAL_NET_ID, const_cast<const unsigned char *>(hdr->src))) == NULL) {
+                em_printfout("Cannot find data model for agent AL MAC %s", util::mac_to_string(hdr->src).c_str());
+                em = NULL;
+                break;
+            }
+            em = NULL;
+            for (i = 0; i < dm->get_num_radios(); i++) {
+                dm_easy_mesh_t::macbytes_to_string(dm->get_radio_info(i)->id.ruid, mac_str1);
+                em = static_cast<em_t *>(hash_map_get(m_em_map, mac_str1));
+                if (em != NULL) {
+                    break;
+                }
+            }
+            if (em == NULL) {
+                em_printfout("No EM found by ruid for agent AL MAC %s, falling back to AL em", util::mac_to_string(hdr->src).c_str());
+                em = al_em;
+            }
             break;
 
         case em_msg_type_topo_notif:
+            em = al_em;
+            break;
+
         case em_msg_type_client_cap_rprt:
         case em_msg_type_ap_metrics_rsp:
         case em_msg_type_failed_conn:
             if (em_msg_t(data + (sizeof(em_raw_hdr_t) + sizeof(em_cmdu_t)),
                     len - static_cast<unsigned int> (sizeof(em_raw_hdr_t) + sizeof(em_cmdu_t))).get_bss_id(&bssid) == false) {
-                if (htons(cmdu->type) == em_msg_type_topo_notif) {
-                    char *errors[EM_MAX_TLV_MEMBERS] = {0};
-                    if (em_msg_t(em_msg_type_topo_notif, em_profile_type_3, data, len).validate(errors) == 0) {
-                        em_printfout("Invalid topology notification, dropping message");
-                        return NULL;
-                    }
-                    // No Client Association Event TLV: a topology change notification, handled like a Topology Response
-                    em = get_first_radio_em(hdr->src);
-                    break;
-                }
                 em_printfout("Could not find bss id in msg:0x%04x", htons(cmdu->type));
                 return NULL;
             }
@@ -1895,17 +2184,21 @@ em_t *em_ctrl_t::find_em_for_msg_type(unsigned char *data, unsigned int len, em_
             break;
 
         case em_msg_type_client_steering_btm_rprt:
-            em = static_cast<em_t *> (hash_map_get_first(m_em_map));
-            while(em != NULL) {
-                if ((em->is_al_interface_em() == false) && (em->has_at_least_one_associated_sta() == true)) {
+        case em_msg_type_steering_complete:
+            em = static_cast<em_t *>(hash_map_get_first(m_em_map));
+            while (em != NULL) {
+                if ((em->is_al_interface_em() == false) &&
+                    (memcmp(em->get_data_model()->get_agent_al_interface_mac(), hdr->src, sizeof(mac_address_t)) == 0)) {
                     break;
                 }
-                em = static_cast<em_t *> (hash_map_get_next(m_em_map, em));
+                em = static_cast<em_t *>(hash_map_get_next(m_em_map, em));
+            }
+            if (em == NULL) {
+                em_printfout("No EM found for agent AL MAC %s msg 0x%04x", util::mac_to_string(hdr->src).c_str(), htons(cmdu->type));
             }
             break;
 
         case em_msg_type_ap_mld_config_resp:
-        case em_msg_type_1905_ack:
             em_printfout("  -------->>>> 1905_ack rcvdddd");
             em = static_cast<em_t *> (hash_map_get_first(m_em_map));
             while(em != NULL) {
@@ -1913,6 +2206,32 @@ em_t *em_ctrl_t::find_em_for_msg_type(unsigned char *data, unsigned int len, em_
                     break;
                 }
                 em = static_cast<em_t *> (hash_map_get_next(m_em_map, em));
+            }
+            em_printfout("1905_ack routing: dispatching to em=%p radio=%s", static_cast<void*>(em),
+                em ? util::mac_to_string(em->get_radio_interface_mac()).c_str() : "NULL");
+            break;
+
+        case em_msg_type_1905_ack:
+            em_printfout("  -------->>>> 1905_ack rcvdddd");
+            em = static_cast<em_t *> (hash_map_get_first(m_em_map));
+            while(em != NULL) {
+                if ((em->is_al_interface_em() == false) &&
+                    (em->get_state() == em_state_ctrl_sta_steer_pending ||
+                    em->get_state() == em_state_ctrl_sta_disassoc_pending ||
+                    em->get_state() == em_state_ctrl_ap_mld_config_pending)) {
+                    break;
+                }
+                em = static_cast<em_t *> (hash_map_get_next(m_em_map, em));
+            }
+
+            if (em == NULL) {
+                em = static_cast<em_t *> (hash_map_get_first(m_em_map));
+                while(em != NULL) {
+                    if ((em->is_al_interface_em() == false)) {
+                        break;
+                    }
+                    em = static_cast<em_t *> (hash_map_get_next(m_em_map, em));
+                }
             }
             em_printfout("1905_ack routing: dispatching to em=%p radio=%s", static_cast<void*>(em),
                 em ? util::mac_to_string(em->get_radio_interface_mac()).c_str() : "NULL");
@@ -2026,6 +2345,9 @@ void em_ctrl_t::start_complete()
         { const_cast<char*>(DEVICE_WIFI_DATAELEMENTS_FAILED_CONNECTION), bus_element_type_event,
             { NULL, NULL , NULL, NULL, NULL, NULL }, slow_speed, ZERO_TABLE,
             { bus_data_type_string, false, 0, 0, 0, NULL } },
+        { const_cast<char*>(DEVICE_WIFI_DATAELEMENTS_CONTROLLER_BTMSTEER), bus_element_type_event,
+            { NULL, NULL , NULL, NULL, NULL, NULL }, slow_speed, ZERO_TABLE,
+            { bus_data_type_string, false, 0, 0, 0, NULL } },
         { const_cast<char*>(DEVICE_WIFI_DATAELEMENTS_NETWORK_METRICS_UPDATED), bus_element_type_event,
             { NULL, NULL , NULL, NULL, NULL, NULL }, slow_speed, ZERO_TABLE,
             { bus_data_type_string, false, 0, 0, 0, NULL } },
@@ -2034,6 +2356,9 @@ void em_ctrl_t::start_complete()
             { bus_data_type_property, false, 0, 0, 0, NULL } },
         { const_cast<char*>(DEVICE_WIFI_DATAELEMENTS_NETWORK_SETSSID_CMD), bus_element_type_method,
             { NULL, NULL , NULL, NULL, NULL, tr_181_t::setssid_handler}, slow_speed, ZERO_TABLE,
+            { bus_data_type_property, false, 0, 0, 0, NULL } },
+        { const_cast<char*>(DEVICE_WIFI_DATAELEMENTS_NETWORK_SETMLOPOLICY_CMD), bus_element_type_method,
+            { NULL, NULL , NULL, NULL, NULL, tr_181_t::setmlopolicy_handler}, slow_speed, ZERO_TABLE,
             { bus_data_type_property, false, 0, 0, 0, NULL } },
         { const_cast<char*>(DE_DEVICE_UNASSOCSTALMQ), bus_element_type_method,
             { NULL, NULL , NULL, NULL, NULL, tr_181_t::unassocstalinkmetricsquery_handler}, slow_speed, ZERO_TABLE,
@@ -2126,6 +2451,9 @@ void em_ctrl_t::start_complete()
     } else {
             em_printfout("Could not find data model with controller role");
     }
+
+    /* Re-apply DPP URIs restored from Device.WiFi.DataElements.Network.ProvisionedDPP */
+    m_data_model.resume_provisioned_dpp();
 
     if (desc->bus_event_subs_fn(m_data_model.get_bus_hdl(), DEVICE_WIFI_DATAELEMENTS_NETWORK_NODE_CFG_POLICY, reinterpret_cast<void *> (&tr_181_t::subs_policy_config), NULL, 0) != 0) {
         em_printfout("bus subscribe failed");

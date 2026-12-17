@@ -71,6 +71,32 @@ bus_error_t tr_181_t::setssid_handler(const char *method_name, bus_data_prop_t *
     return rc;
 }
 
+bus_error_t tr_181_t::setmlopolicy_handler(const char *method_name, bus_data_prop_t *input_data,
+    bus_data_prop_t *output_data, void *async_handle)
+{
+    if (!input_data || (!input_data->is_data_set && input_data->next_data == NULL)) {
+        if (output_data) tr_181_t::tr181_set_status_output(output_data, "Failure: missing input_props");
+        return bus_error_invalid_input;
+    }
+
+    em_ctrl_t *ctrl = em_ctrl_t::get_em_ctrl_instance();
+    if (!ctrl) {
+        if (output_data) tr_181_t::tr181_set_status_output(output_data, "Failure: controller unavailable");
+        return bus_error_invalid_input;
+    }
+
+    bus_data_prop_t *output_props = NULL;
+    bus_error_t rc = ctrl->cmd_setmlopolicy(method_name, input_data,
+        output_data ? &output_props : NULL, async_handle);
+
+    if (output_data && output_props) {
+        *output_data = *output_props;
+        output_data->ref_count = 1;
+        free(output_props);
+    }
+    return rc;
+}
+
 bus_error_t tr_181_t::unassocstalinkmetricsquery_handler(const char *method_name, bus_data_prop_t *input_data,
     bus_data_prop_t *output_data, void *async_handle)
 {

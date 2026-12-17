@@ -17,8 +17,8 @@
 # limitations under the License.
 ##########################################################################
 if EM_EXTENDER
-SUBDIRS = al-sap agent
+SUBDIRS = al-sap
 else
-SUBDIRS = rdkb-cli al-sap ctrl agent network_optimiser
+SUBDIRS = rdkb-cli al-sap ctrl network_optimiser
 endif
 

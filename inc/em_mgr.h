@@ -22,6 +22,7 @@
 #include "em.h"
 #include "em_orch.h"
 #include "ieee80211.h"
+#include "bus.h"
 
 class em_mgr_t {
    
@@ -88,6 +89,18 @@ public:
 	 * @returns Pointer to the orchestration object(controller or agent), or nullptr if not available.
 	 */
 	virtual em_orch_t *get_orch() { return nullptr; }
+
+	/**!
+	 * @brief Get the bus handle used to publish/subscribe bus events for this manager.
+	 *
+	 * @returns Pointer to the bus handle (controller or agent), or nullptr if not available.
+	 */
+	virtual bus_handle_t *get_bus_hdl() { return nullptr; }
+
+	/**!
+	 * @brief True while a backhaul reconfiguration walks the tree (controller only).
+	 */
+	virtual bool is_bh_reconfig_active() { return false; }
 
     
 	/**!
@@ -643,6 +656,23 @@ public:
 	 * @note This is a pure virtual function and must be implemented by derived classes
 	 */
 	virtual dm_easy_mesh_t *get_data_model(const char *net_id, const unsigned char *al_mac = NULL) = 0;
+
+	/**!
+	 * @brief Reads a window of persisted MAC ACL entries of a BSS.
+	 *
+	 * Only the controller keeps an ACL store, so the default implementation reports none.
+	 *
+	 * @param[in] bss_key Composite BSS key ("net_id@dev_mac@ruid@bssid@haul_type").
+	 * @param[in] blocked true for the deny list, false for the allow list.
+	 * @param[in] skip Number of matching entries to skip.
+	 * @param[in] max Capacity of list.
+	 * @param[out] list Array receiving the MAC addresses.
+	 * @param[out] remaining Optional array receiving each entry's remaining block time (s).
+	 *
+	 * @returns Number of entries written to list.
+	 */
+	virtual unsigned int get_bss_acl_macs(const char *, bool, unsigned int,
+			unsigned int, mac_address_t *, unsigned short * = NULL) { return 0; }
     
 	/**!
 	 * @brief Creates a data model for the specified network ID and interface.

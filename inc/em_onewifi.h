@@ -23,6 +23,7 @@
 
 class em_onewifi_t {
 public:
+    webconfig_subdoc_data_t m_wifi_data;
 
 public:
 

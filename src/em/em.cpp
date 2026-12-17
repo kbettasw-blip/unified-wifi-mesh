@@ -102,9 +102,13 @@ void em_t::orch_execute(em_cmd_t *pcmd)
 			break;
 
         case em_cmd_type_set_ssid:
+        case em_cmd_type_set_bh_cfg:
         case em_cmd_type_set_radio:
 	    if (m_service_type == em_service_type_ctrl) {
 	        set_renew_tx_count(0);
+	        if (pcmd->m_type == em_cmd_type_set_bh_cfg) {
+	            m_state_before_bh_cfg = m_sm.get_state();
+	        }
 	    }
             m_sm.set_state(em_state_ctrl_misconfigured);
 			break;
@@ -166,12 +170,20 @@ void em_t::orch_execute(em_cmd_t *pcmd)
                 m_sm.set_state(em_state_ctrl_channel_query_pending);
             } else if ((pcmd->get_orch_op() == dm_orch_type_policy_cfg) && (m_sm.get_state() == em_state_ctrl_channel_queried)) {
                 m_sm.set_state(em_state_ctrl_set_policy_pending);
-            } else if ((pcmd->get_orch_op() == dm_orch_type_channel_sel) && (m_sm.get_state() == em_state_ctrl_configured)) {
+            } else if ((pcmd->get_orch_op() == dm_orch_type_channel_sel) &&
+                       (m_sm.get_state() == em_state_ctrl_configured ||
+                        m_sm.get_state() == em_state_ctrl_topo_synchronized)) {
                 m_sm.set_state(em_state_ctrl_channel_select_pending);
-            } else if ((pcmd->get_orch_op() == dm_orch_type_channel_scan_req) && (m_sm.get_state() == em_state_ctrl_configured)) {
+            } else if ((pcmd->get_orch_op() == dm_orch_type_channel_scan_req) &&
+                    (m_sm.get_state() == em_state_ctrl_configured)) {
                 m_sm.set_state(em_state_ctrl_channel_scan_pending);
-            } else if ((pcmd->get_orch_op() == dm_orch_type_topo_publish) && (m_sm.get_state() == em_state_ctrl_configured)) {
+            } else if ((pcmd->get_orch_op() == dm_orch_type_topo_publish) &&
+                    (m_sm.get_state() == em_state_ctrl_configured)) {
                 m_sm.set_state(em_state_ctrl_topo_publish_pending);
+            } else if ((pcmd->get_orch_op() == dm_orch_type_acl_cfg) &&
+                    is_ctrl_configured_or_acl(m_sm.get_state())) {
+                em_steering_t::reset_acl_cfg();
+                m_sm.set_state(em_state_ctrl_acl_cfg_pending);
             }
             break;
 
@@ -179,12 +191,16 @@ void em_t::orch_execute(em_cmd_t *pcmd)
             m_sm.set_state(em_state_ctrl_channel_query_pending);
             break;
         case em_cmd_type_onewifi_cb:
-            m_sm.set_state(em_state_agent_onewifi_bssconfig_ind);
+            if (m_sm.get_state() < em_state_agent_topo_synchronized) {
+                m_sm.set_state(em_state_agent_onewifi_bssconfig_ind);
+            }
             break;
         case em_cmd_type_sta_assoc:
-            if ((pcmd->get_orch_op() == dm_orch_type_topo_sync) && (m_sm.get_state() == em_state_ctrl_configured)) {
+            if ((pcmd->get_orch_op() == dm_orch_type_topo_sync) &&
+                    (m_sm.get_state() == em_state_ctrl_configured)) {
                 m_sm.set_state(em_state_ctrl_topo_sync_pending);
-            } else if ((pcmd->get_orch_op() == dm_orch_type_sta_cap) && (m_sm.get_state() == em_state_ctrl_configured)) {
+            } else if ((pcmd->get_orch_op() == dm_orch_type_sta_cap) &&
+                    (m_sm.get_state() == em_state_ctrl_configured)) {
                 m_sm.set_state(em_state_ctrl_sta_cap_pending);
             } else if (pcmd->get_orch_op() == dm_orch_type_topo_publish) {
                 m_sm.set_state(em_state_ctrl_topo_publish_pending);
@@ -223,7 +239,7 @@ void em_t::orch_execute(em_cmd_t *pcmd)
             break;
 
         case em_cmd_type_btm_report:
-            m_sm.set_state(em_state_agent_steer_btm_res_pending);
+            m_sm.set_state(em_state_agent_steer_btm_rpt_pending);
             break;
 
         case em_cmd_type_sta_disassoc:
@@ -247,6 +263,8 @@ void em_t::orch_execute(em_cmd_t *pcmd)
             break;
 
         case em_cmd_type_bsta_cap:
+            // bsta_cap may run between em_config steps; the report puts this state back
+            m_state_before_bsta_cap = m_sm.get_state();
             m_sm.set_state(em_state_ctrl_bsta_cap_pending);
             break;
 
@@ -263,7 +281,14 @@ void em_t::orch_execute(em_cmd_t *pcmd)
             break;
 
         case em_cmd_type_client_assoc_ctrl_req:
+            // A refusal recorded for an earlier request does not belong to this one
+            (void)em_steering_t::take_cacr_refused(NULL);
             m_sm.set_state(em_state_ctrl_client_assoc_ctrl_req_pending);
+            break;
+
+        case em_cmd_type_steer_opp_complete:
+            em_printfout("Set state to %d", em_state_agent_steer_complete);
+            m_sm.set_state(em_state_agent_steer_complete);
             break;
 
         case em_cmd_type_unassoc_sta_query:
@@ -274,7 +299,11 @@ void em_t::orch_execute(em_cmd_t *pcmd)
         case em_cmd_type_unassoc_sta_result:
             m_sm.set_state(em_state_agent_unassoc_sta_metrics_report_pending);
             break;
-        
+
+        case em_cmd_type_topo_sync:
+            m_sm.set_state(em_state_ctrl_topo_sync_pending);
+            break;
+
 	default:
             break;
 
@@ -373,6 +402,7 @@ void em_t::proto_process(unsigned char *data, unsigned int len)
         case em_msg_type_client_steering_req:
         case em_msg_type_client_steering_btm_rprt:
         case em_msg_type_client_assoc_ctrl_req:
+        case em_msg_type_steering_complete:
             em_printfout("  proto_process, type rcvd: %d\n", htons(cmdu->type));
             em_steering_t::process_msg(data, len);
             break;
@@ -383,8 +413,12 @@ void em_t::proto_process(unsigned char *data, unsigned int len)
             break;
 
         case em_msg_type_1905_ack:
+            em_printfout("Received ack msg");
             if (m_sm.get_state() == em_state_ctrl_ap_mld_configured) {
                 em_configuration_t::process_msg(data, len);
+            } else if (m_sm.get_state() == em_state_agent_steer_btm_rpt_pending || m_sm.get_state() == em_state_agent_steer_complete ||
+                      m_sm.get_state() == em_state_ctrl_sta_steer_pending) {
+                em_steering_t::process_msg(data, len);
             } else if (m_sm.get_state() == em_state_ctrl_unassoc_sta_link_metrics_pending) {
                 em_metrics_t::process_msg(data, len);		    
             } else {
@@ -507,6 +541,7 @@ void em_t::handle_agent_state()
             break;
 
         case em_cmd_type_btm_report:
+        case em_cmd_type_steer_opp_complete:
             if (m_sm.get_state() >= em_state_agent_configured) {
                 em_steering_t::process_agent_state();
             }
@@ -559,11 +594,17 @@ void em_t::handle_ctrl_state()
 
     assert(m_cmd != NULL);
 
+    if (get_state() == em_state_ctrl_acl_cfg_pending) {
+        em_steering_t::process_ctrl_state();
+        return;
+    }
+
     //printf("%s:%d: Cmd: %s State: %s\n", __func__, __LINE__,
         //em_cmd_t::get_cmd_type_str(m_cmd->m_type), em_t::state_2_str(get_state()));
     cmd_type = m_cmd->m_type;
     switch (cmd_type) {
         case em_cmd_type_set_ssid:
+        case em_cmd_type_set_bh_cfg:
         case em_cmd_type_set_radio:
         case em_cmd_type_cfg_renew:
             em_configuration_t::process_ctrl_state();
@@ -626,6 +667,10 @@ void em_t::handle_ctrl_state()
         case em_cmd_type_beacon_query:
             em_metrics_t::process_ctrl_state();
             break;
+
+        case em_cmd_type_topo_sync:
+            em_configuration_t::process_ctrl_state();
+
 
         default:
             break;
@@ -971,7 +1016,8 @@ bool em_t::bsta_connect_bss(const std::string& ssid, const std::string passphras
     memcpy(bsta_info->bssid.mac, bssid, sizeof(bssid_t));
 
     memset(bsta_info->mesh_sta_passphrase, 0, sizeof(bsta_info->mesh_sta_passphrase));
-    strcpy(bsta_info->mesh_sta_passphrase, passphrase.c_str());
+    snprintf(bsta_info->mesh_sta_passphrase, sizeof(bsta_info->mesh_sta_passphrase), "%s", passphrase.c_str());
+    bsta_info->mesh_sta_cred_update = true;
 
     // Kick out of disconnected steady state (will fail if not in that state)
     m_mgr->set_disconnected_scan_none_state();
@@ -1169,7 +1215,7 @@ short em_t::create_ap_cap_tlv(unsigned char *buff)
     ap_cap->unassociated_client_link_metrics_non_op_channels = radio_info->unassociated_sta_link_mterics_nonopclass_inclusion_policy;
     ap_cap->unassociated_client_link_metrics_op_channels =  radio_info->unassociated_sta_link_mterics_opclass_inclusion_policy;
     ap_cap->rcpi_steering = radio_info->support_rcpi_steering;
-    // ap_cap->reserved - Future implementation
+    ap_cap->m8_bsta_reconfiguration = 1;
     len = sizeof(em_ap_capability_t);
     return len;
 }
@@ -2089,40 +2135,108 @@ unsigned short em_t::create_eht_operations_tlv(unsigned char *buff)
 
 unsigned short em_t::create_traffic_separation_policy_tlv(unsigned char *buff)
 {
-    unsigned short len = 0;
-    unsigned int i;
+
+ /*
+ * Wi-Fi EasyMesh v6.1 §17.2.50 (Table 73) - Traffic Separation Policy TLV
+ *
+ * TLV Value format:
+ *   Number of SSIDs (1 octet)
+ *   Repeated Number of SSIDs times:
+ *     SSID Length (1 octet)
+ *     SSID (variable, SSID Length octets)
+ *     VLAN ID (2 octets)
+ *
+ * VLAN validity per Table 73:
+ *   Reserved : 0x0000 - 0x0002
+ *   Valid    : 0x0003 - 0x0FFE (3 - 4094)
+ *   Reserved : 0x0FFF - 0xFFFF
+ *
+ * Controller requirement (§19.1.2):
+ *   - The Controller includes this TLV to apply Traffic Separation
+ *     configuration by providing SSID-to-VLAN mappings.
+ * Serialization:
+ *   - SSID Length encoded as 1 octet.
+ *   - VLAN ID encoded as 2 octets in network byte order.
+ */
+
     dm_easy_mesh_t *dm = get_data_model();
-    dm_network_ssid_t *net_ssid;
+    if (dm == nullptr || buff == nullptr) {
+        return 0;
+    }
+
     unsigned char *tmp = buff;
+    unsigned char *end = buff + EM_MAX_TLV_VALUE_SZ; // hard safety cap
+    if (tmp + 1 > end) {
+        return 0; // no space even for count
+    }
 
-    // get total ssid count
-    unsigned char ssids_num = dm->get_num_network_ssid();
-    *tmp = static_cast<unsigned char>(ssids_num);
+    // Reserve first byte for count; fill at the end
+    unsigned char *count_ptr = tmp;
+    *count_ptr = 0;
     tmp += sizeof(unsigned char);
-    len += sizeof(unsigned char);
 
-    for (i = 0; i < ssids_num; i++) {
-        net_ssid = dm->get_network_ssid(i);
+    unsigned int total = dm->get_num_network_ssid();
+    unsigned char valid_ssid_count = 0;
 
-        std::vector<unsigned char> ssid_bytes(net_ssid->m_network_ssid_info.ssid, 
-                    net_ssid->m_network_ssid_info.ssid + strlen(net_ssid->m_network_ssid_info.ssid));
-        unsigned char ssid_len = static_cast<unsigned char>(ssid_bytes.size());
+    for (unsigned int i = 0; i < total; i++) {
+        if (valid_ssid_count >= EM_MAX_TRAFFIC_SEP_SSID) {
+            break;
+        }
 
-        *tmp = ssid_len;
-        tmp += sizeof(unsigned char);
-        len += sizeof(unsigned char);
+        dm_network_ssid_t *net_ssid = dm->get_network_ssid(i);
+        if (!net_ssid || !net_ssid->m_network_ssid_info.enable) {
+            em_printfout("Skipping invalid network SSID entry\n");
+            continue;
+        }
 
-        memcpy(tmp, ssid_bytes.data(), ssid_len);
+        const char *ssid_c = net_ssid->m_network_ssid_info.ssid;
+        // Limit SSID length to spec 32 bytes; use strnlen safeguard
+        size_t ssid_len_sz = ssid_c ? strnlen(ssid_c, MAX_SSID_LEN - 1) : 0;
+        if (ssid_len_sz == 0) {
+            // skip empty
+            continue;
+        }
+        unsigned char ssid_len = static_cast<unsigned char>(ssid_len_sz);
+        // - Include only VLAN IDs in range [EM_TRAFFIC_SEP_MIN_VID..EM_TRAFFIC_SEP_MAX_VID]
+	 // EasyMesh v6.1 Table 73: valid VLAN IDs are 3-4094.
+        unsigned int vlan_id = net_ssid->m_network_ssid_info.vlan_id;
+        if (vlan_id < EM_TRAFFIC_SEP_MIN_VID || vlan_id > EM_TRAFFIC_SEP_MAX_VID) {
+		     em_printfout("Skipping Traffic Separation entry: invalid VLAN=%u for SSID='%.*s'",
+                         vlan_id, static_cast<int>(ssid_len), ssid_c);
+            continue;
+        }
+
+        // Required bytes for this entry: 1 (ssid_len) + ssid_len + 2 (vlan)
+        size_t need = 1 + static_cast<size_t>(ssid_len) + 2;
+        if (tmp + need > end) {
+            em_printfout("Stopping Traffic Separation TLV: buffer limit reached (need=%zu)", need);
+            break; // stop before partial write
+        }
+
+        // Serialize: ssid_len, ssid bytes, vlan (network order)
+        *tmp++ = ssid_len;
+        memcpy(tmp, ssid_c, ssid_len);
         tmp += ssid_len;
-        len += ssid_len;
 
-        unsigned short vlan_n = htons(net_ssid->m_network_ssid_info.vlan_id);
+        unsigned short vlan_n = htons(static_cast<unsigned short>(vlan_id));
         memcpy(tmp, &vlan_n, sizeof(vlan_n));
         tmp += sizeof(unsigned short);
-        len += sizeof(unsigned short);
-	    em_printfout(" TRAFFIC SEPARATION SSID='%.*s' Len=%u, VLAN=%u ",ssid_len,ssid_bytes.data(), ssid_len, net_ssid->m_network_ssid_info.vlan_id);
+
+        valid_ssid_count++;
+        em_printfout("TRAFFIC SEPARATION include SSID='%.*s' Len=%u, VLAN=%u",
+                     ssid_len, ssid_c, ssid_len, vlan_id);
     }
-    em_printfout("Length: %d ", len);
+
+    if (valid_ssid_count == 0) {
+        // Nothing valid to include: return 0 to indicate TLV should be skipped
+        em_printfout("Traffic Separation TLV empty: no valid SSID/VLAN entries");
+        return 0;
+    }
+
+    // Write final count and length
+    *count_ptr = valid_ssid_count;
+    unsigned short len = static_cast<unsigned short>(tmp - buff);
+    em_printfout("Traffic Separation TLV length=%u, entries=%u", len, valid_ssid_count );
     return len;
 }
 
@@ -2378,7 +2492,10 @@ cJSON *em_t::create_enrollee_bsta_list(uint8_t pa_al_mac[ETH_ALEN])
 em_bss_info_t* get_bss_info(dm_easy_mesh_t* dm, const em_haul_type_t haul_type) {
     em_bss_info_t *bss_info = NULL;
 
-    const em_network_ssid_info_t* network_ssid_info = dm->get_network_ssid_info_by_haul_type(haul_type);
+    // A copy: the controller thread may replace the network SSIDs meanwhile
+    em_network_ssid_info_t network_ssid_copy;
+    const em_network_ssid_info_t* network_ssid_info =
+        dm->copy_network_ssid_info_by_haul_type(haul_type, network_ssid_copy) ? &network_ssid_copy : nullptr;
     EM_ASSERT_NOT_NULL(network_ssid_info, nullptr, "Could not get network SSID info for fronthaul BSS");
 
     em_printfout("Checking %d BSSs for SSID '%s'", dm->get_num_bss(), network_ssid_info->ssid);
@@ -2524,7 +2641,10 @@ existing functionality of DPP as defined in this specification.
     scoped_cjson discovery_object(cJSON_CreateObject());
     ASSERT_NOT_NULL(discovery_object.get(), nullptr, "%s:%d: Could not create Discovery Object for DPP Configuration Object\n", __func__, __LINE__);
 
-    const em_network_ssid_info_t* network_ssid_info = dm->get_network_ssid_info_by_haul_type(haul_type);
+    // A copy: the controller thread may replace the network SSIDs meanwhile
+    em_network_ssid_info_t network_ssid_copy;
+    const em_network_ssid_info_t* network_ssid_info =
+        dm->copy_network_ssid_info_by_haul_type(haul_type, network_ssid_copy) ? &network_ssid_copy : nullptr;
     EM_ASSERT_NOT_NULL(network_ssid_info, nullptr, "Could not get network SSID info for fronthaul BSS");
 
     // XXX: Note: R5 only - R6 introduces MLDs.
@@ -3087,13 +3207,17 @@ const char *em_t::state_2_str(em_state_t state)
         EM_STATE_2S(em_state_ctrl_avail_spectrum_inquiry_pending)
         EM_STATE_2S(em_state_ctrl_bsta_cap_pending)
         EM_STATE_2S(em_state_ctrl_topo_publish_pending)
+        EM_STATE_2S(em_state_ctrl_acl_cfg_pending)
+        EM_STATE_2S(em_state_ctrl_acl_cfg_configured)
+        EM_STATE_2S(em_state_ctrl_acl_cfg_failed)
 	EM_STATE_2S(em_state_ctrl_unassoc_sta_link_metrics_pending)
         EM_STATE_2S(em_state_ctrl_client_assoc_ctrl_req_pending)
         EM_STATE_2S(em_state_agent_unconfigured)
         EM_STATE_2S(em_state_agent_autoconfig_rsp_pending)
         EM_STATE_2S(em_state_agent_wsc_m2_pending)
         EM_STATE_2S(em_state_agent_wsc_m2_processed)
-        EM_STATE_2S(em_state_agent_steer_btm_res_pending)
+        EM_STATE_2S(em_state_agent_steer_btm_rpt_pending)
+        EM_STATE_2S(em_state_agent_steer_complete)
         EM_STATE_2S(em_state_agent_owconfig_pending)
         EM_STATE_2S(em_state_agent_onewifi_bssconfig_ind)
         EM_STATE_2S(em_state_agent_autoconfig_renew_pending)

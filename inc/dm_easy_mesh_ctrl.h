@@ -37,6 +37,18 @@
 #include "em_network_topo.h"
 #include "dm_easy_mesh.h"
 
+/* Device.WiFi.DataElements.Network.ProvisionedDPP.{i}. (TR-181 2.19) entry */
+#define EM_MAX_PROVISIONED_DPP          16
+#define EM_PROVISIONED_DPP_ALIAS_LEN    64
+#define EM_PROVISIONED_DPP_URI_LEN      2048
+
+typedef struct {
+    bool        in_use;
+    uint32_t    instance;
+    char        alias[EM_PROVISIONED_DPP_ALIAS_LEN + 1];
+    char        dpp_uri[EM_PROVISIONED_DPP_URI_LEN + 1];
+} em_provisioned_dpp_info_t;
+
 class em_cmd_t;
 class dm_easy_mesh_t;
 class em_mgr_t;
@@ -70,6 +82,8 @@ public:
 
     bus_error_t device_get(char* event_name, raw_data_t* p_data);
     static bus_error_t device_get_inner(char *event_name, raw_data_t *p_data, bus_user_data_t *user_data);
+    bus_error_t device_set(char* event_name, raw_data_t* p_data);
+    static bus_error_t device_set_inner(char *event_name, raw_data_t *p_data, bus_user_data_t *user_data);
     bus_error_t device_tget(char *event_name, raw_data_t *p_data);
     static bus_error_t device_tget_inner(char *event_name, raw_data_t *p_data, bus_user_data_t *user_data);
 
@@ -130,6 +144,25 @@ public:
     bus_error_t ssid_tget(char* event_name, raw_data_t* p_data);
     static bus_error_t ssid_tget_inner(char *event_name, raw_data_t *p_data, bus_user_data_t *user_data);
     static bus_error_t ssid_tget_params(dm_easy_mesh_t *dm, const char *root, bus_data_prop_t **property);
+
+    /* ProvisionedDPP: bus thread entry points forward to the controller
+     * thread (bus_get_cb_fwd / bus_set_cb_fwd), *_inner do the work. */
+    bus_error_t provdpp_get(char *event_name, raw_data_t *p_data);
+    static bus_error_t provdpp_get_inner(char *event_name, raw_data_t *p_data, bus_user_data_t *user_data);
+    bus_error_t provdpp_tget(char *event_name, raw_data_t *p_data);
+    static bus_error_t provdpp_tget_inner(char *event_name, raw_data_t *p_data, bus_user_data_t *user_data);
+    bus_error_t provdpp_set(char *event_name, raw_data_t *p_data);
+    static bus_error_t provdpp_set_inner(char *event_name, raw_data_t *p_data, bus_user_data_t *user_data);
+    bus_error_t provdpp_add_row(const char *table_name, const char *alias_name, uint32_t *instance_number);
+    static bus_error_t provdpp_add_row_inner(char *event_name, raw_data_t *p_data, bus_user_data_t *user_data);
+    bus_error_t provdpp_remove_row(const char *row_name);
+    static bus_error_t provdpp_remove_row_inner(char *event_name, raw_data_t *p_data, bus_user_data_t *user_data);
+    unsigned int get_num_provisioned_dpp();
+    em_provisioned_dpp_info_t *find_provisioned_dpp(uint32_t instance);
+    void load_provisioned_dpp();
+    void save_provisioned_dpp();
+    void start_provisioned_dpp(em_provisioned_dpp_info_t *entry);
+    void resume_provisioned_dpp();
 
     char* get_ht_caps_str(em_ap_ht_cap_t *ht, char *buf, size_t buf_len);
     char* get_vht_caps_str(em_ap_vht_cap_t *vht, char *buf, size_t buf_len);
@@ -198,12 +231,6 @@ public:
     static bus_error_t affap_tget_inner(char *event_name, raw_data_t *p_data, bus_user_data_t *user_data);
     static bus_error_t affap_tget_params(dm_easy_mesh_t *dm, const char *root, em_ap_mld_info_t *ami, bus_data_prop_t **property);
 
-    bus_error_t ethif_get(char *event_name, raw_data_t *p_data);
-    bus_error_t ethif_tget(char *event_name, raw_data_t *p_data);
-    static bus_error_t ethif_get_inner(char *event_name, raw_data_t *p_data, bus_user_data_t *user_data);
-    static bus_error_t ethif_tget_inner(char *event_name, raw_data_t *p_data, bus_user_data_t *user_data);
-    static bus_error_t ethif_tget_params(const char *root, em_device_info_t *di, unsigned int only_idx, bus_data_prop_t **property);
-
     dm_assoc_sta_mld_t *get_dm_sta_mld(dm_easy_mesh_t *dm, em_ap_mld_info_t *ami, char *instance, bool is_num);
     bus_error_t stamld_get(char *event_name, raw_data_t *p_data);
     bus_error_t stamld_tget(char *event_name, raw_data_t *p_data);
@@ -226,7 +253,18 @@ public:
     static bus_error_t bstamld_get_inner(char *event_name, raw_data_t *p_data, bus_user_data_t *user_data);
     static bus_error_t bstacfg_get_inner(char *event_name, raw_data_t *p_data, bus_user_data_t *user_data);
 
+	static bus_error_t ctrl_cmd_client_steer_inner(const char *method_name, bus_data_prop_t *input_data, bus_data_prop_t *output_data, void *async_handle);
+
 private:
+    /* The global MLO policy is kept in the MloGlobalPolicy SQLite table and copied into the
+       m_mlo_policy of every device data model */
+    void init_global_mlo_policy_table();
+    bool read_global_mlo_policy(em_haul_type_t haul, em_mlo_policy_t *policy);
+    void apply_global_mlo_policy(dm_easy_mesh_t *dm);
+    static void new_dm_mlo_cb(dm_easy_mesh_t *dm, void *arg);
+    em_provisioned_dpp_info_t m_provisioned_dpp[EM_MAX_PROVISIONED_DPP];
+    uint32_t        m_provisioned_dpp_next_inst;
+
     // Bound at init() time via db_client_t::create(), based on the requested
     // db_client_type_t (local/cloud/none). Every dm_*_list_t table class
     // only ever sees this through the db_client_t& interface, so which
@@ -284,7 +322,7 @@ private:
 	 *
 	 * @note Ensure that the bss_list_obj is properly formatted and radio_mac is valid before calling this function.
 	 */
-	int set_bss_list(cJSON *bss_list_obj, mac_address_t *radio_mac);
+	int set_bss_list(cJSON *bss_list_obj, mac_address_t *dev_mac, mac_address_t *radio_mac);
     
 	/**!
 	 * @brief Sets the operational class list for a given radio MAC address.
@@ -388,6 +426,18 @@ public:
 	 */
 	void set_network_initialized() { m_network_initialized = true; }
 
+	/**!
+	 * @brief Builds the CAC block parameters for the steer command.
+	 *
+	 * This function builds the CAC block parameters for the steer command.
+	 *
+	 * @param[in] steer Pointer to the steer command parameters.
+	 * @param[out] disassoc Pointer to the disassoc command parameters.
+	 *
+	 * @returns number of disassoc commands to be generated.
+	 */
+	int build_steer_cac_block_params(const em_cmd_steer_params_t &steer, em_cmd_disassoc_params_t &disassoc);
+
     //int analyze_network_ssid_list(em_bus_event_t *evt, em_cmd_t *cmd[]);
     
 	/**!
@@ -420,6 +470,82 @@ public:
 	 * @note Ensure that the event and command structures are properly initialized before calling this function.
 	 */
 	int analyze_set_ssid(em_bus_event_t *evt, em_cmd_t *cmd[]);
+
+	/**!
+	 * @brief Writes one BSS row, with its current ACL, to the DB (inserted if not there yet).
+	 *
+	 * @param[in] info BSS to write (a copy taken under the em-map lock).
+	 * @param[in] bss_key Row key of the BSS (dm_bss_t::make_bss_key).
+	 *
+	 * @returns 0 on success, non-zero on a DB error.
+	 */
+	int persist_bss_acl(em_bss_info_t *info, char *bss_key) {
+		return dm_bss_list_t::persist_acl(*m_db_client, info, bss_key);
+	}
+
+	/**!
+	 * @brief Plans a BLOCK on every BSS that has an allow entry for a backhaul STA.
+	 *
+	 * @param[in,out] plan The Client Association Control parameters planned so far, one per BSS.
+	 * @param[in] sta The backhaul STA MAC; a zero MAC is ignored.
+	 */
+	void plan_bh_acl_revoke(std::vector<em_cmd_client_assoc_params_t>& plan, const mac_address_t sta);
+
+	/**!
+	 * @brief Applies a Client Association Control request to the ACL state of a BSS.
+	 *
+	 * @param[in,out] info The BSS. Its ACL mode and validity are updated.
+	 * @param[in,out] assoc The request. A backhaul request's validity becomes 0.
+	 * @param[out] bss_key The BSS key.
+	 * @param[in] key_sz The size of bss_key.
+	 * @param[out] undo If not NULL, the STAs' previous ACL state, for acl_restore() when the
+	 *             change cannot be persisted.
+	 *
+	 * @returns 0 on success, otherwise an error code; on error nothing changed.
+	 */
+	int acl_apply_cacr(em_bss_info_t *info, em_cmd_client_assoc_params_t *assoc, char *bss_key, size_t key_sz,
+			em_acl_undo_t *undo = NULL);
+
+	/**!
+	 * @brief Stores a Client Association Control request for a BSS with no em (agent offline).
+	 *
+	 * The controller's ACL state changes so the replay at onboarding is right. Must run only for
+	 * such a BSS: with no em, no thread rewrites its row meanwhile.
+	 *
+	 * @param[in,out] assoc The Client Association Control parameters.
+	 *
+	 * @returns 0 if the change is stored; -1 if the BSS is unknown or the change could not be
+	 *          applied or persisted, in which case the previous state is kept.
+	 */
+	int acl_apply_offline(em_cmd_client_assoc_params_t *assoc);
+
+	/**!
+	 * @brief Analyzes and sets the backhaul configuration based on the provided event and command.
+	 *
+	 * This function processes the event and command to determine the appropriate backhaul configuration settings.
+	 *
+	 * @param[in] evt Pointer to the event structure containing backhaul configuration details.
+	 * @param[out] dm_out Pointer to the dm_easy_mesh_t structure where the backhaul configuration will be updated.
+	 * @param[in] key Request key: "SetBhCfg", or "SetSSID" for a CLI SetSSID that changes the backhaul.
+	 *
+	 * @returns 1 if the config changed and is valid, EM_PARSE_ERR_NO_CHANGE if nothing changed,
+	 * < 0 on a parse or validation error.
+	 */
+	int analyze_set_bh_cfg(em_bus_event_t *evt, dm_easy_mesh_t *dm_out, const char *key = "SetBhCfg");
+
+	/**!
+	 * @brief Decodes a NetworkSSIDList subdoc and compares it with the live network SSIDs.
+	 *
+	 * Shared by SetSSID and SetBhCfg.
+	 *
+	 * @param[in] subdoc Subdoc carrying the request.
+	 * @param[in] key Request key, "SetSSID" or "SetBhCfg".
+	 * @param[out] out Data model receiving the decoded list; marked for a network SSID list update.
+	 *
+	 * @returns 1 if any entry changed, EM_PARSE_ERR_NO_CHANGE if none did, < 0 on a parse error.
+	 */
+	int decode_net_ssid_change(em_subdoc_info_t *subdoc, const char *key, dm_easy_mesh_t *out);
+
     
 	/**!
 	 * @brief Analyzes and sets the radio configuration based on the provided event and command.
@@ -696,6 +822,8 @@ public:
 	 * @note Ensure that the event structure is properly initialized before calling this function.
 	 */
 	int analyze_sta_assoc_event(em_bus_event_t *evt, em_cmd_t *cmd[]);
+
+	int analyze_topo_sync_event(em_bus_event_t *evt, em_cmd_t *cmd[]);
     
 	/**!
 	 * @brief Analyzes the client association event and command.
@@ -1232,7 +1360,21 @@ public:
 	 * @returns A pointer to the first data model in the list.
 	 */
 	dm_easy_mesh_t *get_first_dm() { return m_data_model_list.get_first_dm(); }
-	
+
+	/**!
+	 * @brief Sets the global MLO policy of a haul type: saves it and copies it into every device data model.
+	 *
+	 * @return true if applied, false for an invalid haul type.
+	 */
+	bool set_global_mlo_policy(em_haul_type_t haul, bool use_mld_tlv, uint8_t band_bitmap);
+
+	/**!
+	 * @brief Gets the global MLO policy of a haul type (from the stored policy, or the default).
+	 *
+	 * @return true if the haul type is valid.
+	 */
+	bool get_global_mlo_policy(em_haul_type_t haul, em_mlo_policy_t *policy);
+
 	/**!
 	 * @brief Retrieves the next data model in the list.
 	 *

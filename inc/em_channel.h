@@ -241,7 +241,8 @@ public:
 	 * @retval false otherwise
 	 *
 	 */
-	bool update_map_with_ctrl_anticipated(const unsigned char *ruid, std::map<unsigned char, std::map<unsigned char, unsigned char>> &opclass_channel_prefs);
+	bool update_map_with_ctrl_anticipated(const unsigned char *ruid, em_freq_band_t target_band,
+		std::map<unsigned char, std::map<unsigned char, unsigned char>> &opclass_channel_prefs);
 
 	/**!
 	 * @brief This function fills the map with opclass->channel entries from m_e4_table

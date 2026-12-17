@@ -893,6 +893,9 @@ int dm_easy_mesh_t::decode_config(em_subdoc_info_t *subdoc, const char *str, uns
 	} else if (strncmp(str, "SetSSID", strlen("SetSSID")) == 0) {
         snprintf(key, sizeof(em_long_string_t), "wfa-dataelements:%s", str);
         return decode_config_set_ssid(subdoc, key);
+    } else if (strncmp(str, "SetBhCfg", strlen("SetBhCfg")) == 0) {
+        snprintf(key, sizeof(em_long_string_t), "wfa-dataelements:%s", str);
+        return decode_config_set_ssid(subdoc, key);
     } else if (strncmp(str, "SetAnticipatedChannelPreference", strlen("SetAnticipatedChannelPreference")) == 0) {
         snprintf(key, sizeof(em_long_string_t), "wfa-dataelements:%s", str);
         return decode_config_set_channel(subdoc, key, index, num);
@@ -1016,18 +1019,18 @@ int dm_easy_mesh_t::decode_config_set_radio(em_subdoc_info_t *subdoc, const char
 
     parent_obj = cJSON_Parse(subdoc->buff);
     if (parent_obj == NULL) {
-        printf("%s:%d: Failed to parse: %s\n", __func__, __LINE__, subdoc->buff);
+        printf("%s:%d: Failed to parse subdoc\n", __func__, __LINE__);
         return EM_PARSE_ERR_GEN;
     }
 
     if ((net_obj = cJSON_GetObjectItem(parent_obj, key)) == NULL) {
-        printf("%s:%d: Failed to parse: %s\n", __func__, __LINE__, subdoc->buff);
+        printf("%s:%d: Failed to parse subdoc\n", __func__, __LINE__);
         cJSON_Delete(parent_obj);
         return EM_PARSE_ERR_GEN;
     }
 
     if ((net_obj = cJSON_GetObjectItem(net_obj, "Network")) == NULL) {
-        printf("%s:%d: Failed to parse: %s\n", __func__, __LINE__, subdoc->buff);
+        printf("%s:%d: Failed to parse subdoc\n", __func__, __LINE__);
         cJSON_Delete(parent_obj);
         return EM_PARSE_ERR_GEN;
     }
@@ -1047,7 +1050,7 @@ int dm_easy_mesh_t::decode_config_set_radio(em_subdoc_info_t *subdoc, const char
     snprintf(m_network.m_net_info.id, sizeof(em_long_string_t), "%s", net_id);
 
     if ((dev_arr_obj = cJSON_GetObjectItem(net_obj, "DeviceList")) == NULL) {
-        printf("%s:%d: Failed to parse: %s\n", __func__, __LINE__, subdoc->buff);
+        printf("%s:%d: Failed to parse subdoc\n", __func__, __LINE__);
         cJSON_Delete(parent_obj);
         return EM_PARSE_ERR_GEN;
     }
@@ -1069,7 +1072,7 @@ int dm_easy_mesh_t::decode_config_set_radio(em_subdoc_info_t *subdoc, const char
     }
 
     if ((dev_obj_id = cJSON_GetObjectItem(dev_obj, "ID")) == NULL) {
-        printf("%s:%d: Failed to parse: %s\n", __func__, __LINE__, subdoc->buff);
+        printf("%s:%d: Failed to parse subdoc\n", __func__, __LINE__);
         cJSON_Delete(parent_obj);
         return EM_PARSE_ERR_GEN;
     }
@@ -1083,14 +1086,14 @@ int dm_easy_mesh_t::decode_config_set_radio(em_subdoc_info_t *subdoc, const char
     dm_easy_mesh_t::string_to_macbytes(dev_mac_str, m_device.m_device_info.intf.mac);
 
 	if ((radio_arr_obj = cJSON_GetObjectItem(dev_obj, "RadioList")) == NULL) {
-       	printf("%s:%d: Failed to parse: %s\n", __func__, __LINE__, subdoc->buff);
+       	printf("%s:%d: Failed to parse subdoc\n", __func__, __LINE__);
        	cJSON_Delete(parent_obj);
        	return EM_PARSE_ERR_GEN;
    	}
 
 	for (i = 0; i < static_cast<unsigned int> (cJSON_GetArraySize(radio_arr_obj)); i++) {
 		if ((radio_obj = cJSON_GetArrayItem(radio_arr_obj, static_cast<int> (i))) == NULL) {
-       		printf("%s:%d: Failed to parse: %s\n", __func__, __LINE__, subdoc->buff);
+       		printf("%s:%d: Failed to parse subdoc\n", __func__, __LINE__);
        		cJSON_Delete(parent_obj);
        		return EM_PARSE_ERR_GEN;
 		}
@@ -1135,9 +1138,7 @@ int dm_easy_mesh_t::decode_config_set_policy(em_subdoc_info_t *subdoc, const cha
         if (tmp) free(tmp);
         net_obj = cJSON_GetObjectItem(wrapper_obj, "Network");
         if (net_obj == NULL) {
-            char *tmp2 = cJSON_PrintUnformatted(wrapper_obj);
-            em_printfout("Wrapper '%s' present but no 'Network' child. Wrapper JSON: %s",key, tmp2 ? tmp2 : "<null>");
-            if (tmp2) free(tmp2);
+            em_printfout("Wrapper '%s' present but no 'Network' child",key);
             cJSON_Delete(parent_obj);
             return EM_PARSE_ERR_GEN;
         }
@@ -1146,9 +1147,7 @@ int dm_easy_mesh_t::decode_config_set_policy(em_subdoc_info_t *subdoc, const cha
         //em_printfout("Found top-level 'Network'. Network: %s",tmp ? tmp : "<null>");
         if (tmp) free(tmp);
     } else {
-        char *tmp = cJSON_PrintUnformatted(parent_obj);
-        em_printfout("Neither wrapper key '%s' nor top-level 'Network' found. Payload: %s",key ? key : "<null>", tmp ? tmp : "<null>");
-        if (tmp) free(tmp);
+        em_printfout("Neither wrapper key '%s' nor top-level 'Network' found",key ? key : "<null>");
         cJSON_Delete(parent_obj);
         return EM_PARSE_ERR_GEN;
     }
@@ -1426,7 +1425,7 @@ int dm_easy_mesh_t::decode_config_set_channel(em_subdoc_info_t *subdoc, const ch
 
     /* Get 'Network' under provided wrapper and extract Network ID */
     if ((wrapper_obj = cJSON_GetObjectItem(parent_obj, key)) == NULL) {
-        em_printfout("Key '%s' not found in buffer: %s", key, subdoc->buff);
+        em_printfout("Key '%s' not found in buffer", key);
         cJSON_Delete(parent_obj);
         return EM_PARSE_ERR_GEN;
     }
@@ -1608,12 +1607,12 @@ int dm_easy_mesh_t::decode_config_set_ssid(em_subdoc_info_t *subdoc, const char 
 
     parent_obj = cJSON_Parse(subdoc->buff);
     if (parent_obj == NULL) {
-        printf("%s:%d: Failed to parse: %s\n", __func__, __LINE__, subdoc->buff);
+        printf("%s:%d: Failed to parse subdoc\n", __func__, __LINE__);
         return EM_PARSE_ERR_GEN;
     }
 
     if ((net_obj = cJSON_GetObjectItem(parent_obj, key)) == NULL) {
-        printf("%s:%d: Failed to parse: %s\n", __func__, __LINE__, subdoc->buff);
+        printf("%s:%d: Failed to parse subdoc\n", __func__, __LINE__);
         cJSON_Delete(parent_obj);
         return EM_PARSE_ERR_GEN;
     }
@@ -2356,33 +2355,16 @@ int dm_easy_mesh_t::name_from_mac_address(const mac_address_t *mac, char *ifname
     return (found == true) ? 0:-1;
 }
 
-webconfig_subdoc_data_t *dm_easy_mesh_t::alloc_wifi_data()
-{
-    if (m_wifi_data == nullptr) {
-        m_wifi_data = static_cast<webconfig_subdoc_data_t*>(calloc(1, sizeof(webconfig_subdoc_data_t)));
-        if (m_wifi_data == nullptr) {
-            em_printfout("Error: Failed to allocate %zu bytes for webconfig data", sizeof(webconfig_subdoc_data_t));
-        }
-    }
-
-    return m_wifi_data;
-}
-
 rdk_wifi_radio_t *dm_easy_mesh_t::get_radio_data(em_interface_t *interface)
 {
 	unsigned int i;
 	rdk_wifi_radio_t *radio;
 
-	if (interface == nullptr) {
-		em_printfout("Error: interface is not initialized");
-		return nullptr;
-	}
-
 	if ( m_wifi_data == nullptr )
-	{
-		em_printfout("Error: m_wifi_data is not initialized");
-		return nullptr;
-	}
+        {
+              printf("%s:%d: m_wifi_data is not initialized \n",__func__,__LINE__);
+              return nullptr;
+        }
 
 	for (i = 0; i < m_wifi_data->u.decoded.num_radios; i++) {
 		radio = &m_wifi_data->u.decoded.radios[i];
@@ -2420,7 +2402,7 @@ dm_radio_cap_t *dm_easy_mesh_t::get_radio_cap(mac_address_t mac)
 {
     unsigned int i = 0;
 
-    for (i = 0; i < get_num_radios(); i++) {
+    for (i = 0; i < m_num_radios; i++) {
         if (memcmp(m_radio_cap[i].m_radio_cap_info.ruid.mac, mac, sizeof(mac_address_t)) == 0) {
             return &m_radio_cap[i];
         }
@@ -2906,6 +2888,32 @@ bool dm_easy_mesh_t::is_ssid_match(const ssid_t &ssid)
     return false;
 }
 
+bool dm_easy_mesh_t::copy_network_ssid_info_by_haul_type(em_haul_type_t haul_type, em_network_ssid_info_t &info)
+{
+    std::lock_guard<std::mutex> lock(m_net_ssid_mutex);
+    em_network_ssid_info_t *found = get_network_ssid_info_by_haul_type(haul_type);
+
+    if (found == NULL) {
+        return false;
+    }
+    info = *found;
+    return true;
+}
+
+void dm_easy_mesh_t::replace_network_ssids(dm_network_ssid_t *const ssids[], unsigned int num)
+{
+    std::lock_guard<std::mutex> lock(m_net_ssid_mutex);
+    unsigned int i;
+
+    if (num > EM_MAX_NET_SSIDS) {
+        num = EM_MAX_NET_SSIDS;
+    }
+    for (i = 0; i < num; i++) {
+        m_network_ssid[i] = *ssids[i];
+    }
+    m_num_net_ssids = num;
+}
+
 em_network_ssid_info_t *dm_easy_mesh_t::get_network_ssid_info_by_haul_type(em_haul_type_t haul_type)
 {
     em_network_ssid_info_t *info;
@@ -2965,6 +2973,89 @@ dm_bss_t *dm_easy_mesh_t::get_bss(mac_address_t radio_mac, mac_address_t bss_mac
     return NULL;
 }
 
+#define EM_BSTA_RECONNECT_RETRY_SECS 5
+
+// Re-applied on every attempt from the stash: between a failed push and its retry a OneWifi
+// callback may have put the old SSID back on the bSTA rows
+bool dm_easy_mesh_t::prepare_bsta_reconnect()
+{
+    if (!m_bsta_reconnect_pending) {
+        return false;
+    }
+    for (unsigned int j = 0; j < m_num_bss; j++) {
+        em_bss_info_t *bsta = get_bss_info(j);
+        if ((bsta == NULL) || (bsta->id.haul_type != em_haul_type_backhaul) || (bsta->vap_mode != em_vap_mode_sta)) {
+            continue;
+        }
+        snprintf(bsta->ssid, sizeof(bsta->ssid), "%s", m_bsta_new_ssid);
+        snprintf(bsta->mesh_sta_passphrase, sizeof(bsta->mesh_sta_passphrase), "%s", m_bsta_new_passphrase);
+        bsta->mesh_sta_cred_update = true;
+    }
+    return true;
+}
+
+void dm_easy_mesh_t::bsta_reconnect_push_result(bool pushed)
+{
+    struct timespec ts_now;
+
+    util::monotonic_now(&ts_now);
+    if (!pushed) {
+        // Kept pending: OneWifi still has the old bSTA credentials, and once the parent switches
+        // this agent would lose its backhaul for good
+        m_bsta_reconnect_retry_at = ts_now.tv_sec + EM_BSTA_RECONNECT_RETRY_SECS;
+        em_printfout("MESH STA CONFIG push failed, retrying in %d s", EM_BSTA_RECONNECT_RETRY_SECS);
+        return;
+    }
+    m_bsta_reconnect_pending = false;
+    m_bsta_reconnect_retry_at = 0;
+    if (m_bsta_reconnect_reonboards) {
+        // The bSTA drops and reconnects with the new credentials, and OneWifi then pushes "dml";
+        // open the "dml" -> dev_init window from here so that push re-runs the onboarding
+        m_bh_reconfig_time = ts_now.tv_sec;
+    }
+    m_bsta_reconnect_reonboards = false;
+}
+
+bool dm_easy_mesh_t::bsta_reconnect_retry_due()
+{
+    struct timespec ts_now;
+
+    if (!m_bsta_reconnect_pending || m_cfg_renew_in_progress || (m_bsta_reconnect_retry_at == 0)) {
+        return false;
+    }
+    util::monotonic_now(&ts_now);
+    return ts_now.tv_sec >= m_bsta_reconnect_retry_at;
+}
+
+void dm_easy_mesh_t::bsta_reconnect_due_now()
+{
+    struct timespec ts_now;
+
+    // A failed push already has its retry time
+    if (!m_bsta_reconnect_pending || (m_bsta_reconnect_retry_at != 0)) {
+        return;
+    }
+    util::monotonic_now(&ts_now);
+    m_bsta_reconnect_retry_at = ts_now.tv_sec;
+}
+
+#define EM_BH_RECONFIG_DEV_INIT_WINDOW_SECS 900
+
+bool dm_easy_mesh_t::bh_reconfig_window_open()
+{
+    struct timespec ts_now;
+
+    if (m_bh_reconfig_time == 0) {
+        return false;
+    }
+    util::monotonic_now(&ts_now);
+    if ((ts_now.tv_sec - m_bh_reconfig_time) > EM_BH_RECONFIG_DEV_INIT_WINDOW_SECS) {
+        m_bh_reconfig_time = 0;
+        return false;
+    }
+    return true;
+}
+
 em_bss_info_t* dm_easy_mesh_t::get_bsta_bss_info()
 {
     std::string dev_mac_str = util::mac_to_string(m_device.m_device_info.intf.mac);
@@ -2985,7 +3076,7 @@ em_bss_info_t* dm_easy_mesh_t::get_bsta_bss_info()
         if (!radio) continue;
         em_printfout("radio_mac:%s backhaul bss_mac:%s radio enabled:%d sta_info enabled:%d",
             util::mac_to_string(bsta_info->ruid.mac).c_str(),
-            util::mac_to_string(bsta_info->id.bssid).c_str(),
+            util::mac_to_string(bsta_info->bssid.mac).c_str(),
             radio->m_radio_info.enabled, bsta_info->enabled);
         if (!radio->m_radio_info.enabled || !bsta_info->enabled) {
             continue;
@@ -3057,6 +3148,44 @@ em_op_class_info_t* dm_easy_mesh_t::get_opclass_info_for_bss(mac_address_t bssid
         return op_class_info;
     }
     return NULL;
+}
+
+unsigned char dm_easy_mesh_t::get_phy_type_for_bss(mac_address_t target_bssid)
+{
+    dm_radio_t *radio;
+    dm_radio_cap_t *cap;
+    em_bss_info_t *bss = get_bss_info_with_mac(target_bssid);
+    if (bss == NULL) {
+        return 0;
+    }
+
+    cap = get_radio_cap(bss->ruid.mac);
+    if (cap != NULL) {
+        em_radio_cap_info_t *cap_info = cap->get_radio_cap_info();
+        if (cap_info != NULL) {
+            if (cap_info->eht_ops.radios_num > 0)  return 15; // EHT (802.11be)
+            if (cap_info->he_cap.sprt_mcs_len) return 14; // HE  (802.11ax)
+            if (cap_info->vht_cap.sprt_tx_mcs) return 9;  // VHT (802.11ac)
+            if (cap_info->ht_cap.max_sprt_tx_streams ||
+                cap_info->ht_cap.max_sprt_rx_streams) return 7;  // HT (802.11n)
+        }
+    }
+
+    radio = get_radio(bss->ruid.mac);
+    if (radio != NULL) {
+        em_radio_info_t *radio_info = radio->get_radio_info();
+        if (radio_info != NULL) {
+            switch (radio_info->band) {
+                case em_freq_band_24: return 6;  // ERP (802.11g)
+                case em_freq_band_5:  return 4;  // OFDM (802.11a)
+                case em_freq_band_60: return 8;  // DMG (802.11ad)
+                case em_freq_band_6:  return 14; // HE (802.11ax)
+                default:              return 0;
+            }
+        }
+    }
+
+    return 0;
 }
 
 em_sta_info_t *dm_easy_mesh_t::get_first_sta_info(em_target_sta_map_t target)
@@ -3736,14 +3865,38 @@ void dm_easy_mesh_t::update_scan_results(em_scan_result_t *scan_result)
     }
 }
 
+/* Default MLO policy of a device: only fronthaul enabled; the controller overwrites it with the global
+   policy stored in its DB */
+void dm_easy_mesh_t::set_default_mlo_policy()
+{
+    for (unsigned int h = 0; h < EM_MLO_POLICY_HAUL_COUNT; h++) {
+        m_mlo_policy[h].use_mld_tlv = (h == em_haul_type_fronthaul);
+        m_mlo_policy[h].band_bitmap = EM_MLO_DEFAULT_BAND_BITMAP;
+    }
+}
+
 const em_mlo_policy_t *dm_easy_mesh_t::get_mlo_policy(em_haul_type_t haul) const
 {
-    if ((haul != em_haul_type_fronthaul) && (haul != em_haul_type_backhaul)) {
+    if (static_cast<unsigned int>(haul) >= EM_MLO_POLICY_HAUL_COUNT) {
         return NULL;
     }
 
     return &m_mlo_policy[haul];
 }
+
+bool dm_easy_mesh_t::set_mlo_policy(em_haul_type_t haul, bool use_mld_tlv, uint8_t band_bitmap)
+{
+    if (static_cast<unsigned int>(haul) >= EM_MLO_POLICY_HAUL_COUNT) {
+        return false;
+    }
+
+    m_mlo_policy[haul].band_bitmap = band_bitmap;
+    m_mlo_policy[haul].use_mld_tlv = use_mld_tlv && (band_bitmap != 0);
+    return true;
+}
+
+static_assert(EM_MLO_POLICY_HAUL_COUNT == em_haul_type_max,
+              "EM_MLO_POLICY_HAUL_COUNT must equal em_haul_type_max");
 
 em_ap_mld_info_t *dm_easy_mesh_t::get_ap_mld_frm_haul_type(em_haul_type_t haul_type)
 {
@@ -3839,7 +3992,7 @@ bool dm_easy_mesh_t::is_mlo_link_enabled_for_haul(em_haul_type_t haul_type, unsi
         return false;
     }
 
-    if ((haul_type != em_haul_type_fronthaul) && (haul_type != em_haul_type_backhaul)) {
+    if (static_cast<unsigned int>(haul_type) >= EM_MLO_POLICY_HAUL_COUNT) {
         return false;
     }
 
@@ -3918,9 +4071,8 @@ bool dm_easy_mesh_t::build_ap_mld_for_haul(em_haul_type_t haul, em_ap_mld_info_t
     const em_network_ssid_info_t *net_ssid_info;
     em_ap_mld_info_t ap_mld_info;
     em_ap_mld_info_t *existing_ap_mld;
-    unsigned int i, k;
+    unsigned int i;
     uint8_t supported_modes = 0;
-    bool found;
     dm_radio_t *dm_radio;
     em_affiliated_ap_info_t *aff_ap;
 
@@ -3928,7 +4080,7 @@ bool dm_easy_mesh_t::build_ap_mld_for_haul(em_haul_type_t haul, em_ap_mld_info_t
         return false;
     }
 
-    if ((haul != em_haul_type_fronthaul) && (haul != em_haul_type_backhaul)) {
+    if (static_cast<unsigned int>(haul) >= EM_MLO_POLICY_HAUL_COUNT) {
         return false;
     }
 
@@ -3936,6 +4088,12 @@ bool dm_easy_mesh_t::build_ap_mld_for_haul(em_haul_type_t haul, em_ap_mld_info_t
     net_ssid_info = get_network_ssid_info_by_haul_type(haul);
     if ((net_ssid_info == NULL) || (strlen(net_ssid_info->ssid) == 0)) {
         em_printfout("Skipping AP MLD policy for haul=%d due to missing SSID", haul);
+        return false;
+    }
+
+    if (!net_ssid_info->enable) {
+        em_printfout("Skipping AP MLD policy for haul=%d due to SSID disabled", haul);
+        remove_ap_mld_info_by_haul_type(haul);
         return false;
     }
 
@@ -3952,6 +4110,7 @@ bool dm_easy_mesh_t::build_ap_mld_for_haul(em_haul_type_t haul, em_ap_mld_info_t
     existing_ap_mld = get_ap_mld_frm_haul_type(haul);
     if (existing_ap_mld != NULL) {
         memcpy(&ap_mld_info, existing_ap_mld, sizeof(em_ap_mld_info_t));
+        ap_mld_info.num_affiliated_ap = 0;
     } else {
         supported_modes = get_supported_mlo_modes(haul, false);
         if (supported_modes == 0) {
@@ -3966,8 +4125,7 @@ bool dm_easy_mesh_t::build_ap_mld_for_haul(em_haul_type_t haul, em_ap_mld_info_t
         ap_mld_info.emlmr = (supported_modes & EM_MLO_MODE_EMLMR) != 0;
     }
 
-    strncpy(ap_mld_info.ssid, net_ssid_info->ssid, sizeof(ssid_t) - 1);
-    ap_mld_info.ssid[sizeof(ssid_t) - 1] = '\0';
+    snprintf(ap_mld_info.ssid, sizeof(ssid_t), "%s", net_ssid_info->ssid);
 
     for (i = 0; i < get_num_radios(); i++) {
         if (!is_mlo_link_enabled_for_haul(haul, i)) {
@@ -3980,17 +4138,6 @@ bool dm_easy_mesh_t::build_ap_mld_for_haul(em_haul_type_t haul, em_ap_mld_info_t
             continue;
         }
 
-        found = false;
-        for (k = 0; k < ap_mld_info.num_affiliated_ap; k++) {
-            if (memcmp(ap_mld_info.affiliated_ap[k].ruid.mac, dm_radio->m_radio_info.intf.mac,
-                    sizeof(mac_address_t)) == 0) {
-                found = true;
-                break;
-            }
-        }
-        if (found) {
-            continue;
-        }
         if (ap_mld_info.num_affiliated_ap >= EM_MAX_AP_MLD) {
             em_printfout("haul=%d AP MLD affiliated list full; cannot add radio %s", haul,
                 util::mac_to_string(dm_radio->m_radio_info.intf.mac).c_str());
@@ -4005,9 +4152,22 @@ bool dm_easy_mesh_t::build_ap_mld_for_haul(em_haul_type_t haul, em_ap_mld_info_t
             util::mac_to_string(aff_ap->ruid.mac).c_str());
     }
 
-    if (ap_mld_info.num_affiliated_ap == 0) {
-        em_printfout("haul=%d No links are enabled; skipping AP MLD entry", haul);
+    if (ap_mld_info.num_affiliated_ap == 0 && existing_ap_mld == NULL) {
+        em_printfout("haul=%d No links enabled; skipping new AP MLD entry", haul);
         return false;
+    }
+
+    if (existing_ap_mld != NULL) {
+        bool changed = (strcmp(existing_ap_mld->ssid, ap_mld_info.ssid) != 0) ||
+                       (existing_ap_mld->num_affiliated_ap != ap_mld_info.num_affiliated_ap);
+        for (unsigned int k = 0; !changed && k < ap_mld_info.num_affiliated_ap; k++) {
+            changed = (memcmp(existing_ap_mld->affiliated_ap[k].ruid.mac,
+                              ap_mld_info.affiliated_ap[k].ruid.mac, sizeof(mac_address_t)) != 0);
+        }
+        if (!changed) {
+            em_printfout("AP MLD haul=%d unchanged; skipping update", haul);
+            return true;
+        }
     }
 
     em_printfout("AP MLD policy haul=%d STR=%d NSTR=%d EMLSR=%d EMLMR=%d links=%u ssid=\"%s\"",
@@ -4106,8 +4266,7 @@ void dm_easy_mesh_t::update_ap_mld_info(em_ap_mld_info_t *ap_mld_info)
                      util::mac_to_string(ap_mld_info->mac_addr).c_str());
     }
     if (ap_mld_info->ssid[0] != '\0') {
-        strncpy(target_mld->ssid, ap_mld_info->ssid, sizeof(ssid_t) - 1);
-        target_mld->ssid[sizeof(ssid_t) - 1] = '\0';
+        snprintf(target_mld->ssid, sizeof(ssid_t), "%s", ap_mld_info->ssid);
     }
     target_mld->haul_type = ap_mld_info->haul_type;
 
@@ -4253,6 +4412,31 @@ void dm_easy_mesh_t::update_assoc_sta_mld_info(em_assoc_sta_mld_info_t *assoc_st
     }
 }
 
+void dm_easy_mesh_t::remove_ap_mld_info_by_haul_type(em_haul_type_t haul_type)
+{
+    em_long_string_t key;
+
+    if ((haul_type >= em_haul_type_max) || (m_ap_mld_map == NULL)) {
+        return;
+    }
+
+    dm_easy_mesh_t::get_ap_mld_key(get_agent_al_interface_mac(), haul_type, key, sizeof(key));
+    delete static_cast<dm_ap_mld_t *> (hash_map_remove(m_ap_mld_map, key));
+}
+
+bool dm_easy_mesh_t::update_ap_mld_for_haul(em_haul_type_t haul)
+{
+    em_ap_mld_info_t ap_mld_info;
+
+    memset(&ap_mld_info, 0, sizeof(ap_mld_info));
+    if (!build_ap_mld_for_haul(haul, &ap_mld_info)) {
+        return false;
+    }
+
+    apply_ap_mld_update(&ap_mld_info);
+    return true;
+}
+
 void dm_easy_mesh_t::apply_ap_mld_update(em_ap_mld_info_t *ap_mld_info)
 {
     em_affiliated_ap_info_t *affiliated_ap_info;
@@ -4346,11 +4530,12 @@ static void apply_sta_association_row(dm_easy_mesh_t *dm, em_sta_info_t info)
     }
 }
 
-void dm_easy_mesh_t::apply_sta_mld_association(const em_assoc_sta_mld_info_t &info)
+static bool apply_sta_mld_association_rows(dm_easy_mesh_t *dm,
+    const em_assoc_sta_mld_info_t &info)
 {
     bool updated = false;
     dm_sta_t cached;
-    hash_map_t *maps[] = {m_sta_assoc_map, m_sta_map};
+    hash_map_t *maps[] = {dm->m_sta_assoc_map, dm->m_sta_map};
     for (unsigned int i = 0; i < sizeof(maps) / sizeof(maps[0]) &&
             cached.m_sta_info.frame_body_len == 0; i++) {
         dm_sta_t *entry = static_cast<dm_sta_t *>(hash_map_get_first(maps[i]));
@@ -4365,23 +4550,23 @@ void dm_easy_mesh_t::apply_sta_mld_association(const em_assoc_sta_mld_info_t &in
         }
     }
 
-    dm_sta_t *sta = static_cast<dm_sta_t *>(hash_map_get_first(m_sta_map));
+    dm_sta_t *sta = static_cast<dm_sta_t *>(hash_map_get_first(dm->m_sta_map));
     while (sta != NULL) {
         if (memcmp(sta->m_sta_info.id, info.mac_addr, sizeof(mac_address_t)) == 0 &&
                 sta->m_sta_info.associated) {
             em_sta_info_t row = sta->m_sta_info;
             row.associated = false;
-            apply_sta_association_row(this, row);
+            apply_sta_association_row(dm, row);
             updated = true;
         }
-        sta = static_cast<dm_sta_t *>(hash_map_get_next(m_sta_map, sta));
+        sta = static_cast<dm_sta_t *>(hash_map_get_next(dm->m_sta_map, sta));
     }
     for (unsigned int j = 0; j < info.num_affiliated_sta; j++) {
         em_sta_info_t row = {};
         memcpy(row.id, info.mac_addr, sizeof(mac_address_t));
         memcpy(row.bssid, info.affiliated_sta[j].bssid, sizeof(mac_address_t));
-        for (unsigned int r = 0; r < get_num_radios(); r++) {
-            dm_bss_t *bss = get_bss(get_radio_info(r)->id.ruid, row.bssid);
+        for (unsigned int r = 0; r < dm->get_num_radios(); r++) {
+            dm_bss_t *bss = dm->get_bss(dm->get_radio_info(r)->id.ruid, row.bssid);
             if (bss == NULL) {
                 continue;
             }
@@ -4389,12 +4574,12 @@ void dm_easy_mesh_t::apply_sta_mld_association(const em_assoc_sta_mld_info_t &in
             row.associated = true;
             mac_addr_str_t sta_mac, bssid, radio;
             em_long_string_t key;
-            macbytes_to_string(row.id, sta_mac);
-            macbytes_to_string(row.bssid, bssid);
-            macbytes_to_string(row.radiomac, radio);
+            dm_easy_mesh_t::macbytes_to_string(row.id, sta_mac);
+            dm_easy_mesh_t::macbytes_to_string(row.bssid, bssid);
+            dm_easy_mesh_t::macbytes_to_string(row.radiomac, radio);
             snprintf(key, sizeof(key), "%s@%s@%s", sta_mac, bssid, radio);
-            apply_sta_association_row(this, row);
-            dm_sta_t *pending = static_cast<dm_sta_t *>(hash_map_get(m_sta_assoc_map, key));
+            apply_sta_association_row(dm, row);
+            dm_sta_t *pending = static_cast<dm_sta_t *>(hash_map_get(dm->m_sta_assoc_map, key));
             if (pending != NULL && pending->m_sta_info.frame_body_len == 0 &&
                     cached.m_sta_info.frame_body_len > 0) {
                 dm_sta_t::set_frame_body(&pending->m_sta_info,
@@ -4404,6 +4589,153 @@ void dm_easy_mesh_t::apply_sta_mld_association(const em_assoc_sta_mld_info_t &in
             break;
         }
     }
+    return updated;
+}
+
+void dm_easy_mesh_t::apply_sta_mld_association(const em_assoc_sta_mld_info_t &info)
+{
+    if (apply_sta_mld_association_rows(this, info)) {
+        set_db_cfg_param(db_cfg_type_sta_list_update, "");
+    }
+}
+
+void dm_easy_mesh_t::reconcile_sta_topology(
+    const em_bus_event_type_sta_topology_reconcile_params_t &snapshot)
+{
+    if (snapshot.assoc_sta_mld_count > EM_MAX_ASSOC_STA_MLD ||
+        snapshot.associated_bss_count > EM_MAX_BSS_PER_AGENT ||
+        snapshot.legacy_sta_count > EM_MAX_STA_PER_AGENT) {
+        em_printfout("Rejecting invalid STA topology snapshot counts");
+        return;
+    }
+
+    // This is called by the controller's serialized bus-event handler. Keep
+    // station-map and MLD-table mutations on this manager path; moving the old
+    // sweep back into handle_topology_response() would race capability events
+    // and the periodic update_tables() database flush.
+    em_assoc_sta_mld_info_t old_mlds[EM_MAX_ASSOC_STA_MLD] = {};
+    const unsigned int old_mld_count = copy_assoc_sta_mld_info(old_mlds);
+
+    // Replace the full MLD report set in this event. Updating one report at a
+    // time leaves an intermediate set visible and cannot remove MLDs omitted
+    // from the latest response.
+    {
+        std::lock_guard<std::mutex> lock(m_sta_map_mutex);
+        for (unsigned int i = 0; i < m_num_assoc_sta_mld; i++) {
+            m_assoc_sta_mld[i].init();
+        }
+        m_num_assoc_sta_mld = snapshot.assoc_sta_mld_count;
+        for (unsigned int i = 0; i < m_num_assoc_sta_mld; i++) {
+            m_assoc_sta_mld[i].m_assoc_sta_mld_info = snapshot.assoc_sta_mld[i];
+        }
+    }
+
+    const auto bss_is_covered = [&snapshot](const mac_address_t bssid) {
+        for (unsigned int i = 0; i < snapshot.associated_bss_count; i++) {
+            if (memcmp(snapshot.associated_bssids[i], bssid, sizeof(mac_address_t)) == 0) {
+                return true;
+            }
+        }
+        return false;
+    };
+    const auto is_mld_sta = [&snapshot, &old_mlds, old_mld_count](const mac_address_t sta) {
+        for (unsigned int i = 0; i < old_mld_count; i++) {
+            if (memcmp(old_mlds[i].mac_addr, sta, sizeof(mac_address_t)) == 0) {
+                return true;
+            }
+        }
+        for (unsigned int i = 0; i < snapshot.assoc_sta_mld_count; i++) {
+            if (memcmp(snapshot.assoc_sta_mld[i].mac_addr, sta, sizeof(mac_address_t)) == 0) {
+                return true;
+            }
+        }
+        return false;
+    };
+    const auto is_current_mld_link = [&snapshot](const mac_address_t sta, const mac_address_t bssid) {
+        for (unsigned int i = 0; i < snapshot.assoc_sta_mld_count; i++) {
+            const em_assoc_sta_mld_info_t &mld = snapshot.assoc_sta_mld[i];
+            for (unsigned int j = 0; j < mld.num_affiliated_sta; j++) {
+                if (memcmp(mld.affiliated_sta[j].link_addr, sta, sizeof(mac_address_t)) == 0 &&
+                    memcmp(mld.affiliated_sta[j].bssid, bssid, sizeof(mac_address_t)) == 0) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    };
+
+    bool updated = false;
+    hash_map_t *maps[] = {m_sta_map, m_sta_assoc_map};
+    // Associated Clients supplies per-BSSID coverage. Clear cached rows only
+    // for BSSIDs actually covered by that TLV; if it is absent, do not treat
+    // every legacy BSS as an empty client list. In that case only rows for
+    // MLDs known before or in this snapshot are eligible for stale clearing.
+    for (unsigned int map_idx = 0; map_idx < sizeof(maps) / sizeof(maps[0]); map_idx++) {
+        dm_sta_t *sta = static_cast<dm_sta_t *>(hash_map_get_first(maps[map_idx]));
+        while (sta != NULL) {
+            em_sta_info_t row = sta->m_sta_info;
+            sta = static_cast<dm_sta_t *>(hash_map_get_next(maps[map_idx], sta));
+            const bool should_clear = snapshot.associated_clients_present ?
+                bss_is_covered(row.bssid) : is_mld_sta(row.id);
+            if (row.associated && should_clear) {
+                row.associated = false;
+                apply_sta_association_row(this, row);
+                updated = true;
+            }
+        }
+    }
+
+    // The Associated Clients TLV lists link MACs. Skip link/BSSID pairs
+    // represented by a fresh STA MLD report; apply_sta_mld_association_rows()
+    // writes those rows using the controller's MLD address convention. This
+    // prevents the same MLO client from being rebuilt as a legacy STA.
+    for (unsigned int i = 0; i < snapshot.legacy_sta_count; i++) {
+        const em_sta_topology_assoc_t &reported = snapshot.legacy_sta[i];
+        if (is_current_mld_link(reported.sta, reported.bssid)) {
+            continue;
+        }
+
+        dm_bss_t *link_bss = NULL;
+        mac_address_t lookup_bssid;
+        memcpy(lookup_bssid, reported.bssid, sizeof(lookup_bssid));
+        for (unsigned int r = 0; r < get_num_radios(); r++) {
+            link_bss = get_bss(get_radio_info(r)->id.ruid, lookup_bssid);
+            if (link_bss != NULL) {
+                break;
+            }
+        }
+        if (link_bss == NULL) {
+            continue;
+        }
+
+        em_sta_info_t row = {};
+        memcpy(row.id, reported.sta, sizeof(mac_address_t));
+        memcpy(row.bssid, reported.bssid, sizeof(mac_address_t));
+        memcpy(row.radiomac, link_bss->m_bss_info.ruid.mac, sizeof(mac_address_t));
+        mac_addr_str_t sta_mac, bssid, radio;
+        em_long_string_t key;
+        macbytes_to_string(row.id, sta_mac);
+        macbytes_to_string(row.bssid, bssid);
+        macbytes_to_string(row.radiomac, radio);
+        snprintf(key, sizeof(key), "%s@%s@%s", sta_mac, bssid, radio);
+        dm_sta_t *existing = static_cast<dm_sta_t *>(hash_map_get(m_sta_map, key));
+        dm_sta_t *pending = static_cast<dm_sta_t *>(hash_map_get(m_sta_assoc_map, key));
+        dm_sta_t *cached = existing != NULL ? existing : pending;
+        if (cached == NULL) {
+            continue;
+        }
+        row = cached->m_sta_info;
+        if (!row.associated) {
+            row.associated = true;
+            apply_sta_association_row(this, row);
+            updated = true;
+        }
+    }
+
+    for (unsigned int i = 0; i < snapshot.assoc_sta_mld_count; i++) {
+        updated = apply_sta_mld_association_rows(this, snapshot.assoc_sta_mld[i]) || updated;
+    }
+
     if (updated) {
         set_db_cfg_param(db_cfg_type_sta_list_update, "");
     }
@@ -4623,14 +4955,11 @@ int dm_easy_mesh_t::init()
     m_sta_assoc_map = hash_map_create();
     m_sta_dassoc_map = hash_map_create();
     m_ap_mld_map = hash_map_create();
+    m_wifi_data = static_cast<webconfig_subdoc_data_t*> (malloc(sizeof(webconfig_subdoc_data_t)));
     memset(&m_db_cfg_param, 0, sizeof(em_db_cfg_param_t));
 
-    // Initialize MLO policy for both fronthaul and backhaul
-    m_mlo_policy[em_haul_type_fronthaul].use_mld_tlv = true;
-    m_mlo_policy[em_haul_type_fronthaul].band_bitmap = EM_MLO_DEFAULT_BAND_BITMAP;
-
-    m_mlo_policy[em_haul_type_backhaul].use_mld_tlv = true;
-    m_mlo_policy[em_haul_type_backhaul].band_bitmap = EM_MLO_DEFAULT_BAND_BITMAP;
+    // Default MLO policy of this device
+    set_default_mlo_policy();
 
     return 0;
 }
@@ -4677,11 +5006,7 @@ void dm_easy_mesh_t::reset()
         m_assoc_sta_mld[i].init();
     }
 
-    m_mlo_policy[em_haul_type_fronthaul].use_mld_tlv = true;
-    m_mlo_policy[em_haul_type_fronthaul].band_bitmap = EM_MLO_DEFAULT_BAND_BITMAP;
-
-    m_mlo_policy[em_haul_type_backhaul].use_mld_tlv = true;
-    m_mlo_policy[em_haul_type_backhaul].band_bitmap = EM_MLO_DEFAULT_BAND_BITMAP;
+    set_default_mlo_policy();
 }
 
 dm_easy_mesh_t::dm_easy_mesh_t(const dm_network_t& net)
@@ -4710,6 +5035,9 @@ dm_easy_mesh_t::dm_easy_mesh_t()
     m_db_cfg_param.db_cfg_type = db_cfg_type_none;
     m_colocated = false;
     m_is_ctlr = false;
+    m_sta_timers = NULL;
+    m_sta_timer_count = 0;
+    dialog_token = 0;
 }
 
 dm_easy_mesh_t::~dm_easy_mesh_t()

@@ -18,6 +18,7 @@
 
 #include <stdio.h>
 #include <string.h>
+#include "strlcpy_compat.h"
 #include <stdlib.h>
 #include <errno.h>
 #include <assert.h>
@@ -184,16 +185,25 @@ short em_channel_t::create_channel_scan_req_tlv(unsigned char *buff)
 	dm_easy_mesh_t *dm;
 	unsigned int i, j;
 
-	dm = get_data_model();
+	// Scan parameters belong to the active command, not the persistent device
+	// model. Reading the latter can replay operating classes from an older scan
+	// and turn a zero-class full-scan request into a targeted scan.
+	dm = (get_current_cmd() != NULL) ? get_current_cmd()->get_data_model() : get_data_model();
 
 	req = reinterpret_cast<em_channel_scan_req_t *> (buff);
 	req->reserved = 0;
-	req->perform_fresh_scan = 0;
+	memset(req, 0, sizeof(*req));
+	em_cmd_t *current_cmd = get_current_cmd();
+	req->perform_fresh_scan = current_cmd ?
+	    current_cmd->m_param.u.scan_params.perform_fresh_scan : 0;
 
 	req->num_radios = 1;
 	req->num_op_classes = 0;
 	memcpy(req->ruid, get_radio_interface_mac(), sizeof(mac_address_t));
 	len += static_cast<short unsigned int> (sizeof(em_channel_scan_req_t));
+	const size_t max_tlv_value_len = MAX_EM_BUFF_SZ -
+	    (2 * sizeof(mac_address_t) + sizeof(unsigned short) + sizeof(em_cmdu_t) +
+	     2 * sizeof(em_tlv_t));
 
 	req_op_class = req->op_class;
 	for (i = 0; i < dm->get_num_op_class(); i++) {
@@ -202,17 +212,23 @@ short em_channel_t::create_channel_scan_req_tlv(unsigned char *buff)
 			continue;
 		}
 
-		req_op_class->op_class = static_cast<unsigned char> (opclass->m_op_class_info.op_class);
-		req_op_class->num_channels = static_cast<unsigned char> (opclass->m_op_class_info.num_channels);
 		em_freq_band_t band = dm_easy_mesh_t::get_freq_band_by_op_class(static_cast<int>(opclass->m_op_class_info.op_class));
 		em_freq_band_t cur_band = get_band();
 
-		if (cur_band == band) {
-		    req_op_class->op_class = static_cast<unsigned char> (opclass->m_op_class_info.op_class);
-		    req_op_class->num_channels = static_cast<unsigned char> (opclass->m_op_class_info.num_channels);
-		} else {
+		if (cur_band != band) {
 		    continue;
 		}
+		const size_t op_class_len = sizeof(em_channel_scan_req_op_class_t) +
+		    static_cast<size_t>(opclass->m_op_class_info.num_channels);
+		if (req->num_op_classes >= EM_MAX_OP_CLASS ||
+		    opclass->m_op_class_info.num_channels > EM_MAX_CHANNELS_IN_LIST ||
+		    static_cast<size_t>(len) + op_class_len > max_tlv_value_len) {
+		    em_printfout("Channel Scan Request exceeds operating-class/channel limits");
+		    return -1;
+		}
+
+		req_op_class->op_class = static_cast<unsigned char> (opclass->m_op_class_info.op_class);
+		req_op_class->num_channels = static_cast<unsigned char> (opclass->m_op_class_info.num_channels);
 
 		for (j = 0; j < req_op_class->num_channels; j++) {
 			req_op_class->channel_list[j] = static_cast<unsigned char> (opclass->m_op_class_info.channels[j]);
@@ -222,8 +238,6 @@ short em_channel_t::create_channel_scan_req_tlv(unsigned char *buff)
 		
 		req->num_op_classes++;
 		req_op_class = reinterpret_cast<em_channel_scan_req_op_class_t *> (reinterpret_cast<unsigned char *> (req_op_class) + sizeof(em_channel_scan_req_op_class_t) + req_op_class->num_channels*sizeof(unsigned char));
-		//Do not loop if we get the current radio
-		break;
 	}
 
         if (req->num_op_classes > 0) {
@@ -264,7 +278,8 @@ short em_channel_t::create_channel_pref_tlv(unsigned char *buff)
     update_map_with_agent_capability_preference(pref->ruid, opclass_channel_prefs);
 
     // Update map with the anticipated preferences in data model
-    bool anticipated_configured = update_map_with_ctrl_anticipated(pref->ruid, opclass_channel_prefs);
+    bool anticipated_configured = update_map_with_ctrl_anticipated(pref->ruid, get_band(),
+                                                                    opclass_channel_prefs);
     if (!anticipated_configured) {
         em_printfout("[CHANNEL_SEL] no anticipated preferences found for radio %s, sending empty TLV",
                      util::mac_to_string(pref->ruid).c_str());
@@ -406,7 +421,9 @@ void em_channel_t::update_map_with_agent_capability_preference(const unsigned ch
     }
 }
 
-bool em_channel_t::update_map_with_ctrl_anticipated(const unsigned char *ruid, std::map<unsigned char, std::map<unsigned char, unsigned char>> &opclass_channel_prefs)
+bool em_channel_t::update_map_with_ctrl_anticipated(
+    const unsigned char *ruid, em_freq_band_t target_band,
+    std::map<unsigned char, std::map<unsigned char, unsigned char>> &opclass_channel_prefs)
 {
     unsigned int i, j;
     bool anticipated_config_updated = false;
@@ -427,13 +444,26 @@ bool em_channel_t::update_map_with_ctrl_anticipated(const unsigned char *ruid, s
         dm_op_class_t *dm_opclass = &dm->m_op_class[i];
         em_op_class_info_t &info = dm_opclass->m_op_class_info;
 
+        // This Channel Selection Request is for this radio. Filter
+        // anticipated entries by its band so preferences for other bands
+        // are not included in this radio's Channel Preference TLV.
+        if (dm_easy_mesh_t::get_freq_band_by_op_class(static_cast<int>(info.op_class)) !=
+            target_band) {
+            continue;
+        }
+
         // Only handle anticipated entries for RUID, Device or for Global address for the Radio band
         // Checking pref_valid flag to determine if the entry is valid for anticipated preference
-        if (((info.id.type == em_op_class_type_anticipated && info.pref_valid == EM_CH_PREF_ENTRY_VALID) &&
-             ((memcmp(info.id.ruid, ruid, sizeof(mac_address_t)) == 0) ||
-             (((memcmp(info.id.ruid, EM_GLOBAL_MAC_ADDRESS, sizeof(mac_address_t)) == 0) ||
-             (memcmp(info.id.ruid, dm->get_device()->get_dev_interface_mac(), sizeof(mac_address_t)) == 0)) &&
-             (get_band() == dm_easy_mesh_t::get_freq_band_by_op_class(static_cast<int>(info.op_class)))))) == false) {
+        const bool valid_anticipated =
+            info.id.type == em_op_class_type_anticipated &&
+            info.pref_valid == EM_CH_PREF_ENTRY_VALID;
+        const bool matching_scope =
+            memcmp(info.id.ruid, ruid, sizeof(mac_address_t)) == 0 ||
+            memcmp(info.id.ruid, EM_GLOBAL_MAC_ADDRESS, sizeof(mac_address_t)) == 0 ||
+            memcmp(info.id.ruid, dm->get_device()->get_dev_interface_mac(),
+                   sizeof(mac_address_t)) == 0;
+
+        if (!valid_anticipated || !matching_scope) {
              continue;
         }
 
@@ -611,9 +641,13 @@ int em_channel_t::send_channel_scan_request_msg()
 
 	// One Channel Scan Request TLV (see section 17.2.39).
     tlv = reinterpret_cast<em_tlv_t *> (tmp);
-    tlv->type = em_tlv_type_channel_scan_req;
-    sz = create_channel_scan_req_tlv(tlv->value);
-    tlv->len = htons(static_cast<short unsigned int> (sz));
+	tlv->type = em_tlv_type_channel_scan_req;
+	sz = create_channel_scan_req_tlv(tlv->value);
+	if (sz < 0) {
+		em_printfout("Failed to create Channel Scan Request TLV");
+		return -1;
+	}
+	tlv->len = htons(static_cast<short unsigned int> (sz));
 
     tmp += (sizeof(em_tlv_t) + static_cast<short unsigned int> (sz));
     len += static_cast<unsigned int> (sizeof(em_tlv_t) + static_cast<short unsigned int> (sz));
@@ -1785,28 +1819,9 @@ int em_channel_t::handle_channel_pref_tlv_ctrl(unsigned char *buff, unsigned int
     dm = get_data_model();
 
     // Parse the received TLV
-    if (len < sizeof(em_channel_pref_t)) {
-        em_printfout("Channel Preference header exceeds TLV boundary");
-        return -1;
-    }
-    if (pref->op_classes_num > EM_MAX_OP_CLASS) {
-        em_printfout("Op class count %u exceeds maximum %u", pref->op_classes_num, EM_MAX_OP_CLASS);
-    }
     unsigned char *ptr = reinterpret_cast<unsigned char *>(pref->op_classes);
     for (i = 0; i < pref->op_classes_num && (i < EM_MAX_OP_CLASS); i++) {
-        if (static_cast<unsigned int>((buff + len) - ptr) < sizeof(em_channel_pref_op_class_t)) {
-            em_printfout("Operating class header exceeds TLV boundary");
-            break;
-        }
         em_channel_pref_op_class_t *op_class_hdr = reinterpret_cast<em_channel_pref_op_class_t *>(ptr);
-        if (op_class_hdr->num > EM_MAX_CHANNELS_IN_LIST) {
-            em_printfout("Channel count %u exceeds maximum %u", op_class_hdr->num, EM_MAX_CHANNELS_IN_LIST);
-            break;
-        }
-        if (static_cast<unsigned int>((buff + len) - ptr) < sizeof(em_channel_pref_op_class_t) + op_class_hdr->num + 1) {
-            em_printfout("Channel Preference entry exceeds TLV boundary");
-            break;
-        }
         memset(&op_class_info[i], 0, sizeof(em_op_class_info_t));
         memcpy(op_class_info[i].id.ruid, pref->ruid, sizeof(mac_address_t));
         op_class_info[i].id.type = em_op_class_type_preference;
@@ -1827,10 +1842,9 @@ int em_channel_t::handle_channel_pref_tlv_ctrl(unsigned char *buff, unsigned int
         // Advance pointer: header + channels + preference bits
         ptr = pref_bits_ptr + 1;
     }
-    unsigned int parsed_op_classes = i;
 
     //Update the parsed data to datamodel
-    for (i = 0; i < parsed_op_classes; i++) {
+    for (i = 0; i < pref->op_classes_num; i++) {
         match_found = false; //Flag if a valid preference entry for the RUID@OPCLASS is found
         int first_invalid_idx = -1; //Stores the index of the first invalid entry in the datamodel
 
@@ -2184,6 +2198,8 @@ int em_channel_t::handle_channel_scan_req(unsigned char *buff, unsigned int len)
     em_channel_scan_req_op_class_t *op_class;
     em_scan_params_t params;
     unsigned int i;
+    bool perform_fresh_scan = false;
+    bool scan_request_found = false;
 
     memset(&params, 0, sizeof(params));
     unsigned int header_len = sizeof(em_raw_hdr_t) + sizeof(em_cmdu_t);
@@ -2217,6 +2233,8 @@ int em_channel_t::handle_channel_scan_req(unsigned char *buff, unsigned int len)
             }
 
             req = reinterpret_cast<em_channel_scan_req_t *>(payload);
+            perform_fresh_scan = req->perform_fresh_scan;
+            scan_request_found = true;
 
             if (payload[0] & CHANNEL_SCAN_RESERVED_BITS_MASK) {
                 em_printfout("%s:%d Invalid reserved bits in Channel Scan Request",__func__, __LINE__);
@@ -2236,6 +2254,7 @@ int em_channel_t::handle_channel_scan_req(unsigned char *buff, unsigned int len)
 
             memcpy(params.ruid, get_radio_interface_mac(), sizeof(mac_address_t));
             params.num_op_classes = req->num_op_classes;
+            params.perform_fresh_scan = perform_fresh_scan;
 
             if (params.num_op_classes > EM_MAX_OP_CLASS) {
                 em_printfout("%s:%d Invalid num_op_classes=%u", __func__, __LINE__, params.num_op_classes);
@@ -2293,17 +2312,27 @@ int em_channel_t::handle_channel_scan_req(unsigned char *buff, unsigned int len)
         return -1;
     }
 
-    if (params.num_op_classes > 0) {
+	if (!scan_request_found) {
+		em_printfout("%s:%d Channel Scan Request TLV not found", __func__, __LINE__);
+		return -1;
+	}
+
+	if (params.num_op_classes > 0) {
         if (!m_last_scan_req) {
 	        m_last_scan_req = std::make_unique<em_scan_params_t>();
 	    }
 	    memcpy(m_last_scan_req.get(), &params, sizeof(em_scan_params_t));
         m_last_scan_req_valid = true;
-	    get_mgr()->io_process(em_bus_event_type_channel_scan_params,  reinterpret_cast<unsigned char *> (&params), sizeof(em_scan_params_t));
     } else {
         m_last_scan_req.reset();
         m_last_scan_req_valid = false;
     }
+	// Zero operating classes is a valid fresh full-scan request. It must reach
+	// the platform just like a targeted request; otherwise we only ACK it.
+	if (params.num_op_classes > 0 || perform_fresh_scan) {
+		get_mgr()->io_process(em_bus_event_type_channel_scan_params,
+		                      reinterpret_cast<unsigned char *> (&params), sizeof(em_scan_params_t));
+	}
     send_1905_ack_message(ntohs(cmdu->id), ACK_FROM_AGENT);
     return 0;
 }
@@ -2661,6 +2690,13 @@ void em_channel_t::process_ctrl_state()
         case em_state_ctrl_topo_sync_pending:
             // No channel action required; topology sync handled in configuration state machine.
             break;
+
+        case em_state_ctrl_channel_selected:
+        case em_state_ctrl_topo_synchronized:
+            // Wait for the operating-channel report or a subsequent channel
+            // selection command; these are valid non-action states.
+            break;
+
         default:
             em_printfout("unhandled state:%s in channel state machine.", em_t::state_2_str(get_state()));
             break;

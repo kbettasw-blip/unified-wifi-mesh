@@ -5097,14 +5097,26 @@ func getControllerRemoteIP() (string, int, error) {
 func getLocalIP() (string, int, error) {
 	ctrlPort := 49153
     conn, err := net.Dial("udp", "8.8.8.8:8888")
-    if err != nil {
-        return "", ctrlPort, err
+    if err == nil {
+        defer conn.Close()
+        ctrlAddr := conn.LocalAddr().(*net.UDPAddr)
+        return ctrlAddr.IP.String(), ctrlPort, nil
     }
-    defer conn.Close()
 
-    ctrlAddr := conn.LocalAddr().(*net.UDPAddr)
+    // Fallback: iterate over local interfaces if network is unreachable (e.g. no WAN route)
+    addrs, err := net.InterfaceAddrs()
+    if err == nil {
+        for _, address := range addrs {
+            if ipnet, ok := address.(*net.IPNet); ok && !ipnet.IP.IsLoopback() {
+                if ipnet.IP.To4() != nil {
+                    return ipnet.IP.String(), ctrlPort, nil
+                }
+            }
+        }
+    }
 
-    return ctrlAddr.IP.String(), ctrlPort, nil
+    // Ultimate fallback if no IP is found
+    return "127.0.0.1", ctrlPort, nil
 }
 
 /* func: applyNetworkNameConfig()

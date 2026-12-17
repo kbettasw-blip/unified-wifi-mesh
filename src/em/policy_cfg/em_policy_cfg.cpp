@@ -558,7 +558,8 @@ int em_policy_cfg_t::send_policy_cfg_request_msg()
         em_printfout("Skipping Metric Reporting Policy TLV (not in set_policy cmd_dm)");
     }
 
-    // Zero or one Default 802.1Q Settings TLV (see section 17.2.49).
+    // Wi‑Fi EasyMesh v6.1 §17.2.49 Default 802.1Q Settings TLV
+    // Contains PrimaryVID and Default PCP; applies network-wide defaults for VLAN tagging.
     if (!is_set_policy || cmd_dm->has_policy_type(em_policy_id_type_default_8021q_settings)) {
         tlv = reinterpret_cast<em_tlv_t *> (tmp);
         tlv->type = em_tlv_type_dflt_8021q_settings;
@@ -572,17 +573,76 @@ int em_policy_cfg_t::send_policy_cfg_request_msg()
         em_printfout("Skipping Default 802.1Q Settings TLV (not in set_policy cmd_dm)");
     }
 
-    // Zero or one Traffic Separation Policy TLV (see section 17.2.50).
-    // Built from SSID/VLAN data; included only during onboarding.
+    // Wi‑Fi EasyMesh v6.1 §17.2.50 Traffic Separation Policy TLV
+    // Built from SSID/VLAN pairs. Per §6.3.2 Policy Config Request composition, the Controller
+    // includes this TLV when Traffic Separation configuration is to be applied.
+    // Current implementation sends it only during onboarding.
     if (!is_set_policy) {
-        tlv = reinterpret_cast<em_tlv_t *> (tmp);
-        tlv->type = em_tlv_type_traffic_separation_policy;
-        sz = static_cast<short>(create_traffic_separation_policy_tlv(tlv->value));
-        tlv->len = htons(static_cast<unsigned short>(static_cast<unsigned int>(sz)));
-        em_printfout("Added Traffic Separation Policy TLV: value_sz=%d, total len=%zu",
-            sz, len + sizeof(em_tlv_t) + static_cast<size_t>(sz));
-        tmp += (sizeof(em_tlv_t) + static_cast<size_t> (sz));
-        len += (sizeof(em_tlv_t) + static_cast<size_t> (sz));
+        std::vector<em_t *> em_radios;
+        get_mgr()->get_all_em_for_al_mac(dm->get_agent_al_interface_mac(), em_radios);
+        dm_radio_cap_t *radio_cap = dm->get_radio_cap(em_radios.front()->get_radio_interface_mac());
+        if (radio_cap == NULL) {
+            em_printfout("%s:%d radio_cap is NULL", __func__, __LINE__);
+            return -1;
+        }
+        em_radio_cap_info_t *cap_info = radio_cap->get_radio_cap_info();
+        if (cap_info == NULL) {
+            em_printfout("%s:%d cap_info is NULL", __func__, __LINE__);
+            return -1;
+        }
+        const unsigned int max_vid_count = cap_info->prof_2_ap_cap.max_vid_count;
+        // Traffic Separation capability validation based on
+        // Profile-2 AP Capability information reported by the Agent.
+        const bool supports_traffic_separation = (cap_info->prof_2_ap_cap.traffic_separation != 0) && (max_vid_count > 0);
+        em_printfout("Traffic Separation validation: support=%d max_vid_count=%u", static_cast<int>(supports_traffic_separation), max_vid_count);
+
+        if (!supports_traffic_separation) {
+            em_printfout("Skipping Traffic Separation Policy TLV: Agent does not advertise traffic separation support");
+        } else {
+            // EasyMesh v6.1 §19.1.2:
+            // If a Controller sends a Traffic Separation Policy TLV,
+            // it shall include a set of unique VIDs that does not exceed
+            // the Max VIDs reported in the most recent Profile-2 AP
+            // Capability TLV received from the Agent.
+            unsigned int controller_vid_count = 0;
+            bool vid_seen[EM_TRAFFIC_SEP_MAX_VID + 1] = {false}; // Indexed by VLAN ID
+            dm_easy_mesh_t *src_dm = get_data_model();
+            if (src_dm != NULL) {
+                for (unsigned int i = 0; i < src_dm->get_num_network_ssid(); i++) {
+                    dm_network_ssid_t *net_ssid = src_dm->get_network_ssid(i);
+                    if (!net_ssid) continue;
+                    const char *ssid_c = net_ssid->m_network_ssid_info.ssid;
+                    size_t ssid_len_sz = ssid_c ? strnlen(ssid_c, MAX_SSID_LEN - 1) : 0;
+                    if (ssid_len_sz == 0)
+                        continue;
+                    // EasyMesh v6.1 §17.2.50 Table 73:
+                    // Valid VLAN IDs are 0x0003-0x0FFE (3-4094)
+                    unsigned int vid = net_ssid->m_network_ssid_info.vlan_id;
+		     if (vid >= EM_TRAFFIC_SEP_MIN_VID && vid <= EM_TRAFFIC_SEP_MAX_VID && !vid_seen[vid]) {
+                        vid_seen[vid] = true;
+                        controller_vid_count++;
+                    }
+               }
+            }
+	    if (controller_vid_count > max_vid_count) {
+                em_printfout("Skipping Traffic Separation Policy TLV: controller unique VID count %u exceeds Agent Max VIDs %u",
+                             controller_vid_count, max_vid_count);
+           } else {
+                // Compose TLV value and include only if non-empty
+               tlv = reinterpret_cast<em_tlv_t *> (tmp);
+                tlv->type = em_tlv_type_traffic_separation_policy;
+                sz = static_cast<short>(create_traffic_separation_policy_tlv(tlv->value));
+                if (sz > 0) {
+                    tlv->len = htons(static_cast<unsigned short>(static_cast<unsigned int>(sz)));
+                    em_printfout("Added Traffic Separation Policy TLV: value_sz=%d, total len=%zu (controller_vid_count=%u, max_vid_count=%u)",
+                        sz, len + sizeof(em_tlv_t) + static_cast<size_t>(sz), controller_vid_count, max_vid_count);
+                    tmp += (sizeof(em_tlv_t) + static_cast<size_t> (sz));
+                    len += (sizeof(em_tlv_t) + static_cast<size_t> (sz));
+                } else {
+                    em_printfout("Skipping Traffic Separation Policy TLV: no valid SSID/VLAN entries after filtering");
+               }
+           }
+        }
     } else {
         em_printfout("Skipping Traffic Separation Policy TLV (set_policy path)");
     }
@@ -720,6 +780,23 @@ int em_policy_cfg_t::send_policy_cfg_request_msg()
 
 }
 
+static void em_policy_cfg_sync_steering_disallowed(dm_easy_mesh_t *dm, em_policy_id_type_t type,
+    unsigned int num_sta, mac_address_t sta_mac[])
+{
+    em_policy_t policy_info = {};
+
+    policy_info.id.type = type;
+    snprintf(policy_info.id.net_id, sizeof(policy_info.id.net_id), "%s", dm->m_network.m_net_info.id);
+    memcpy(policy_info.id.dev_mac, dm->get_agent_al_interface_mac(), sizeof(mac_address_t));
+
+    policy_info.num_sta = (num_sta <= EM_MAX_STA_PER_STEER_POLICY) ? num_sta : EM_MAX_STA_PER_STEER_POLICY;
+    for (unsigned int i = 0; i < policy_info.num_sta; i++) {
+        memcpy(policy_info.sta_mac[i], sta_mac[i], sizeof(mac_address_t));
+    }
+
+    dm->set_policy(dm_policy_t(policy_info));
+}
+
 int em_policy_cfg_t::handle_policy_cfg_req(unsigned char *buff, unsigned int len)
 {
     em_policy_cfg_params_t policy;
@@ -757,6 +834,11 @@ int em_policy_cfg_t::handle_policy_cfg_req(unsigned char *buff, unsigned int len
                 memcpy(policy.steering_policy.btm_steer_policy.sta_mac[i], btm_steer_pol->sta_mac[i], sizeof(mac_address_t));
             }
             data_len += sizeof(btm_steer_pol->num_sta) + (sizeof(mac_addr_t) * btm_steer_pol->num_sta);
+
+            em_policy_cfg_sync_steering_disallowed(get_data_model(), em_policy_id_type_steering_local,
+                policy.steering_policy.local_steer_policy.num_sta, policy.steering_policy.local_steer_policy.sta_mac);
+            em_policy_cfg_sync_steering_disallowed(get_data_model(), em_policy_id_type_steering_btm,
+                policy.steering_policy.btm_steer_policy.num_sta, policy.steering_policy.btm_steer_policy.sta_mac);
 
             policy.steering_policy.radio_num = *(tlv->value + data_len);
             data_len += sizeof(unsigned char);

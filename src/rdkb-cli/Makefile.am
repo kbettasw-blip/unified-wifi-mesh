@@ -97,3 +97,19 @@ libemcli_la_SOURCES = \
  $(top_srcdir)/src/em/prov/easyconnect/ec_util.cpp \
  $(top_srcdir)/src/em/prov/easyconnect/ec_crypto.cpp \
  $(top_srcdir)/src/util_crypto/aes_siv.c
+
+# hash_map_* and queue_* symbols come from libwifi_bus (OneWifi/source/utils/collection.c).
+# Recording it as a LIBADD dependency ensures these symbols appear in libemcli.so's DT_NEEDED
+# section so the CGO linker can resolve them when building onewifi_em_cli.
+libemcli_la_LIBADD = -lwifi_bus
+
+all-local: libemcli.la
+	cd $(srcdir) && \
+	CGO_ENABLED=1 GOOS=linux GOARCH=$$(echo $(host_cpu) | sed -e 's/aarch64.*/arm64/' -e 's/x86_64.*/amd64/' -e 's/armv.*/arm/' -e 's/i.86.*/386/') \
+	CGO_CFLAGS="$(CFLAGS) $(CPPFLAGS) -I$(abs_top_srcdir)/inc -I$(abs_top_srcdir)/OneWifi/include -I$(abs_top_srcdir)/OneWifi/source/utils -I$(abs_top_srcdir)/halinterface/include" \
+	CGO_LDFLAGS="$(LDFLAGS) -L$(abs_builddir)/.libs -lemcli -lcjson -lreadline -lssl -lcrypto -luuid" \
+	CC="$(CC)" \
+	go build -o $(abs_builddir)/onewifi_em_cli *.go
+
+clean-local:
+	rm -f onewifi_em_cli

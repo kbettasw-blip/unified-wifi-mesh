@@ -18,6 +18,7 @@
 
 #include <stdio.h>
 #include <string.h>
+#include "strlcpy_compat.h"
 #include <stdlib.h>
 #include <errno.h>
 #include <assert.h>
@@ -397,9 +398,10 @@ int dm_policy_list_t::sync_db(db_client_t& db_client, void *ctx)
 		policy.independent_scan_report = db_client.get_number(ctx, 14);
 		policy.profile_1_sta_disallowed = db_client.get_number(ctx, 15);
 		policy.profile_2_sta_disallowed = db_client.get_number(ctx, 16);
-        policy.def_8021q_settings.primary_vid = static_cast<unsigned short>(db_client.get_number(ctx, 17));
-        policy.def_8021q_settings.default_pcp = static_cast<unsigned char>(db_client.get_number(ctx, 18));
-        
+    policy.def_8021q_settings.primary_vid = static_cast<unsigned short>(db_client.get_number(ctx, 17));
+    policy.def_8021q_settings.default_pcp = static_cast<unsigned char>(db_client.get_number(ctx, 18));
+    policy.report_unassoc_sta  = static_cast<bool>(db_client.get_number(ctx, 19));
+    policy.max_reporting_rate  = static_cast<unsigned int>(db_client.get_number(ctx, 20));
 		update_list(dm_policy_t(&policy), dm_orch_type_db_insert);
     }
 
@@ -433,6 +435,8 @@ void dm_policy_list_t::init_columns()
     m_columns[m_num_cols++] = db_column_t("Profile_2_Disallowed", db_data_type_tinyint, 0);
     m_columns[m_num_cols++] = db_column_t("PrimaryVlanId", db_data_type_smallint, 0);
     m_columns[m_num_cols++] = db_column_t("DefaultPcp", db_data_type_tinyint, 0);
+    m_columns[m_num_cols++] = db_column_t("ReportUnsuccessAssoc", db_data_type_tinyint, 1);
+    m_columns[m_num_cols++] = db_column_t("MaxReportingRate",     db_data_type_int, 100);
 }
 
 int dm_policy_list_t::init()

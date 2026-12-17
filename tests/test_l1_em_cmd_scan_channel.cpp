@@ -48,14 +48,15 @@ TEST(em_cmd_scan_channel_t, em_cmd_scan_channel_t_valid_typical_parameters)
     std::cout << "Entering em_cmd_scan_channel_t_valid_typical_parameters test" << std::endl;
     em_cmd_params_t params;
     const char *testFixedArgs = "SCAN_TEST";
-    strncpy(params.u.args.fixed_args, testFixedArgs, sizeof(params.u.args.fixed_args)-1);
-    params.u.args.fixed_args[sizeof(params.u.args.fixed_args)-1] = '\0';
+    snprintf(params.u.args.fixed_args, sizeof(params.u.args.fixed_args), "%s", testFixedArgs);
     params.u.scan_params.op_class[0].num_channels = 5;
+    params.u.scan_params.perform_fresh_scan = true;
     dm_easy_mesh_t dm;
     em_cmd_scan_channel_t cmd(params, dm);
     std::cout << "Invoked em_cmd_scan_channel_t with fixed_args: " << params.u.args.fixed_args << std::endl;
     EXPECT_STREQ(cmd.m_param.u.args.fixed_args, "SCAN_TEST");
     EXPECT_EQ(cmd.m_param.u.scan_params.op_class[0].num_channels, 5);
+    EXPECT_TRUE(cmd.m_param.u.scan_params.perform_fresh_scan);
     EXPECT_EQ(cmd.m_type, em_cmd_type_scan_channel);
     EXPECT_STREQ(cmd.m_name, "scan_channel");
     EXPECT_EQ(cmd.m_svc, em_service_type_ctrl);
