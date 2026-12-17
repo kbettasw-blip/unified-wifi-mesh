@@ -37,6 +37,8 @@
 #include <thread>
 
 #define EC_FRAME_BASE_SIZE (offsetof(ec_frame_t, attributes))
+/* Associated data of the AES-SIV wrapped data: the DPP frame header from the OUI up to the Frame Type (6 octets, EasyConnect 6.3.1.4); the Category and the Action field are not part of it */
+#define EC_FRAME_AAD_SIZE (EC_FRAME_BASE_SIZE - offsetof(ec_frame_t, oui))
 
 // -100 buffer is for frame overhead (management header, etc).
 #define WIFI_MTU_SIZE (1500UL - 100UL)

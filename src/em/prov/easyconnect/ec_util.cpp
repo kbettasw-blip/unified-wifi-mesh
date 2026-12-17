@@ -112,7 +112,8 @@ bool ec_util::validate_frame(const ec_frame_t *frame)
 
 uint8_t *ec_util::add_wrapped_data_attr(ec_frame_t *frame, uint8_t *frame_attribs, size_t *non_wrapped_len, bool use_aad, uint8_t *key, std::function<std::pair<uint8_t *, uint16_t>()> create_wrap_attribs)
 {
-    return add_wrapped_data_attr(reinterpret_cast<uint8_t*>(frame), sizeof(ec_frame_t), frame_attribs, non_wrapped_len, use_aad, key, create_wrap_attribs);
+    em_printfout("AES-SIV wrap: associated data starts at the OUI, %zu octets", static_cast<size_t>(EC_FRAME_AAD_SIZE));
+    return add_wrapped_data_attr(reinterpret_cast<uint8_t*>(frame) + offsetof(ec_frame_t, oui), EC_FRAME_AAD_SIZE, frame_attribs, non_wrapped_len, use_aad, key, create_wrap_attribs);
 }
 
 uint8_t *ec_util::add_cfg_wrapped_data_attr(uint8_t *frame_attribs, size_t *non_wrapped_len, bool use_aad, uint8_t *key, std::function<std::pair<uint8_t *, uint16_t>()> create_wrap_attribs)
@@ -208,7 +209,7 @@ std::pair<uint8_t *, uint16_t> ec_util::unwrap_wrapped_attrib(const ec_attribute
 
 std::pair<uint8_t*, uint16_t> ec_util::unwrap_wrapped_attrib(const ec_attribute_t& wrapped_attrib, ec_frame_t *frame, bool uses_aad, uint8_t* key)
 {
-    return unwrap_wrapped_attrib(wrapped_attrib, reinterpret_cast<uint8_t*>(frame), sizeof(ec_frame_t), frame->attributes, uses_aad, key);
+    return unwrap_wrapped_attrib(wrapped_attrib, reinterpret_cast<uint8_t*>(frame) + offsetof(ec_frame_t, oui), EC_FRAME_AAD_SIZE, frame->attributes, uses_aad, key);
 }
 
 std::pair<uint8_t*, uint16_t> ec_util::unwrap_wrapped_attrib(const ec_attribute_t& wrapped_attrib, uint8_t *frame, size_t frame_len, uint8_t *frame_attribs, bool uses_aad, uint8_t *key)
