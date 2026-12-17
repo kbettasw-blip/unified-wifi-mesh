@@ -2545,13 +2545,15 @@ cJSON *em_t::create_fbss_response_obj(uint8_t pa_al_mac[ETH_ALEN]) {
             if (bss_info != NULL) break;
         }
     } else {
-        dm_easy_mesh_t *dm = mgr->get_data_model(GLOBAL_NET_ID, pa_al_mac);
+        dm = mgr->get_data_model(GLOBAL_NET_ID, pa_al_mac);
         EM_ASSERT_NOT_NULL(dm, nullptr, "Data model for PA al MAC (" MACSTRFMT ") is NULL!", MAC2STR(pa_al_mac));
+        em_printfout("fBSS response: using the data model of PA AL MAC " MACSTRFMT, MAC2STR(pa_al_mac));
 
         bss_info = get_bss_info(dm, haul_type);
     }
 
-    
+    EM_ASSERT_NOT_NULL(dm, nullptr, "Could not find data model to create fBSS DPP Configuration Object");
+
     // true for is_sta_response, false for tear_down_bss
     scoped_cjson bss_config_obj (create_bss_dpp_response_obj(bss_info, true, false, dm)); 
     EM_ASSERT_NOT_NULL(bss_config_obj.get(), nullptr, "Could not create fBSS DPP Configuration Object");
